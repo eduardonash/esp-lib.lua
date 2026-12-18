@@ -1,5 +1,17 @@
 # esp-lib.lua
 
+## Local settings preview
+
+The preview shows a fixed sample figure with five independently configurable overlays. Use each checkbox to toggle an overlay and its swatch to change the color. The two sliders change the sample health percentage and distance in studs. Settings apply to the current preview window.
+
+Use [SfixUiLib Source.lua at the tested API revision](https://github.com/Ali-lov3/SfixUiLib/blob/dfba804bcd5646a17eda59efc43036087778f350/Source.lua) and [preview.lua](./preview.lua) as sibling ModuleScripts named `SfixUiLib` and `Preview`. From a LocalScript alongside them, mount the panel with:
+
+```lua
+local library = require(script.Parent.SfixUiLib)
+local mountPreview = require(script.Parent.Preview)
+mountPreview(library)
+```
+
 ## Attribute fork
 
 Fork of [tulontop/esp-lib.lua](https://github.com/tulontop/esp-lib.lua), written by tul (@.lutyeh). Upstream README permits modification and use in other projects; no separate license file was present at the forked revision `243c0aa8d8b1167da08d661b655de6c678d38014`.
