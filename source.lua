@@ -314,6 +314,7 @@ end
 -- Sample the animated limb side of each joint. R6 has no elbows or knees.
 local function skeleton(model,data,style)
     local function project(point)
+        if data.project then return data.project(point) end
         local p=camera:WorldToViewportPoint(point)
         if p.Z>0 then return vec(p.X,p.Y)+data.profile.offset end
     end
@@ -432,6 +433,8 @@ local function drawOverlay(instance,data,player,humanoid,root,studs,low,high)
             data.icon.ImageTransparency=1-style.alpha/100
             data.icon.ImageColor3=style.weaponColor
             data.iconFrame=data.frame
+        elseif data.sampleHealth then
+            label(data,"tool","Tool",style.weaponColor,dist.size,x,y)
         elseif tool then
             label(data,"tool",tool.Name,style.weaponColor,dist.size,x,y)
         end
@@ -499,24 +502,83 @@ end
 -- The scene is local to the menu. No preview parts enter Workspace.
 local function mountPreview()
     local preview = {enabled=true, rotate=true, animate=true}
-    local scene = ui:create("Frame",{
-        Parent=window.content, Name="ESP Preview", BackgroundTransparency=1,
-        Position=UDim2.new(0.49,5,0,0), Size=UDim2.new(0.51,-5,1,0),
-    })
-    local function layout(show)
-        scene.Visible = show
-        local w, pad = show and 0.49 or 1, show and -4 or 0
-        window.tab_holder.Size = UDim2.new(w,pad,0,22)
-        window.section_holder.Size = UDim2.new(w,pad,1,-22)
+    local angle,elapsed=math.rad(165),0
+    local colors=ui:theme_colors()
+    local panel=ui:create("Frame",{Name="R6 Preview",Parent=window.panel,Active=true,
+        BackgroundColor3=colors.inline,BorderSizePixel=1,BorderColor3=black,ZIndex=20})
+    ui:apply_theme(panel,"inline","BackgroundColor3")
+    local header=ui:create("TextLabel",{Parent=panel,Text="  ESP Preview  |  R6",TextColor3=colors.text,FontFace=ui.font,
+        TextSize=12,TextXAlignment=Enum.TextXAlignment.Left,Size=UDim2.new(1,-2,0,23),
+        Position=UDim2.fromOffset(1,1),BackgroundColor3=colors.low_contrast,Active=true,BorderSizePixel=0,ZIndex=21})
+    ui:apply_theme(header,"low_contrast","BackgroundColor3")
+    local stripe=ui:create("Frame",{Parent=panel,Position=UDim2.fromOffset(1,24),
+        Size=UDim2.new(1,-2,0,2),BackgroundColor3=colors.accent,BorderSizePixel=0,ZIndex=21})
+    ui:apply_theme(stripe,"accent","BackgroundColor3")
+    local scene=ui:create("Frame",{Name="Scene",Parent=panel,Position=UDim2.fromOffset(1,26),
+        Size=UDim2.new(1,-2,1,-52),BackgroundColor3=colors.high_contrast,Active=true,BorderSizePixel=0,ZIndex=21})
+    ui:apply_theme(scene,"high_contrast","BackgroundColor3")
+    local function button(text,i)
+        local b=ui:create("TextButton",{Parent=panel,Text=text,TextColor3=colors.text,FontFace=ui.font,TextSize=12,
+            Position=UDim2.new((i-1)/3,1,1,-24),Size=UDim2.new(1/3,-2,0,23),
+            BackgroundColor3=colors.low_contrast,BorderSizePixel=0,ZIndex=22})
+        ui:apply_theme(b,"low_contrast","BackgroundColor3")
+        return b
     end
-    layout(true)
+    local spin,health,reset=button("Pause",1),button("Freeze HP",2),button("Front",3)
+    ui:connection(spin.Activated,function()
+        preview.rotate=not preview.rotate
+        spin.Text=preview.rotate and "Pause" or "Rotate"
+    end)
+    ui:connection(health.Activated,function()
+        preview.animate=not preview.animate
+        health.Text=preview.animate and "Freeze HP" or "Animate HP"
+    end)
+    ui:connection(reset.Activated,function()
+        angle,preview.rotate=math.pi,false
+        spin.Text="Rotate"
+    end)
+    local function place(x,y)
+        local size=window.panel.AbsoluteSize
+        panel.Position=UDim2.fromOffset(round(math.clamp(x,0,math.max(0,size.X-panel.AbsoluteSize.X))),
+            round(math.clamp(y,0,math.max(0,size.Y-panel.AbsoluteSize.Y))))
+    end
+    function preview.reset()
+        local view=window.panel.AbsoluteSize
+        local root=window.root
+        local w,h=math.min(280,view.X),math.min(408,view.Y)
+        panel.Size=UDim2.fromOffset(w,h)
+        local pos=root.AbsolutePosition-window.panel.AbsolutePosition
+        local x=pos.X+root.AbsoluteSize.X+10
+        if x+w>view.X and pos.X>w then x=pos.X-w-10 end
+        place(x,pos.Y)
+    end
+    local drag,start,initial,startAngle
+    for _,target in ipairs({header,scene}) do
+        ui:connection(target.InputBegan,function(input)
+            if input.UserInputType~=Enum.UserInputType.MouseButton1 then return end
+            drag,start=target,input.Position
+            initial,startAngle=panel.Position,angle
+            if target==scene then preview.rotate=false; spin.Text="Rotate" end
+        end)
+    end
+    ui:connection(user_input_service.InputChanged,function(input)
+        if not drag or input.UserInputType~=Enum.UserInputType.MouseMovement then return end
+        local d=input.Position-start
+        if drag==header then place(initial.X.Offset+d.X,initial.Y.Offset+d.Y)
+        else angle=startAngle+d.X*0.015 end
+    end)
+    ui:connection(user_input_service.InputEnded,function(input)
+        if input.UserInputType==Enum.UserInputType.MouseButton1 then drag=nil end
+    end)
+    ui:connection(window.panel:GetPropertyChangedSignal("AbsoluteSize"),preview.reset)
+    preview.reset()
     scene.ClipsDescendants = true
     local cam = Instance.new("Camera")
     cam.FieldOfView = 32
     cam.Parent = scene
     local function layer(name, z, expand)
         local v = Instance.new("ViewportFrame")
-        v.Name, v.ZIndex = name, z
+        v.Name, v.ZIndex = name, 21+z
         v.BackgroundTransparency = 1
         v.AnchorPoint, v.Position = vec(0.5,0.5), UDim2.fromScale(0.5,0.5)
         v.Size = UDim2.fromScale(expand,expand)
@@ -531,72 +593,60 @@ local function mountPreview()
     local tint = layer("Highlight",3,1)
     local data = {objects={},frame=0,box=true,healthbar=true,name=true,distance=true,tracer=true}
     local player = players.LocalPlayer
-    local avatar, points, extent, source
-    local angle, elapsed, retry = math.rad(160), 0, 0
-
-    local function rebuild(char)
-        if not char or not char:FindFirstChild("Head") or not char:FindFirstChild("HumanoidRootPart") then return end
-        local original = char.Archivable
-        char.Archivable = true
-        local ok, copy = pcall(char.Clone,char)
-        char.Archivable = original
-        if not ok or not copy then return end
-        for _, obj in ipairs(copy:GetDescendants()) do
-            if obj:IsA("BaseScript") or obj:IsA("ModuleScript") or obj:IsA("Tool")
-                or obj:IsA("Highlight") or obj:IsA("Sound") or obj:IsA("LayerCollector")
-                or obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") then
-                obj:Destroy()
-            elseif obj:IsA("BasePart") then
-                obj.Anchored = true
-                obj.LocalTransparencyModifier = 0
-            end
+    -- Canonical R6 proportions and a fixed pose, independent of the live rig.
+    local char=Instance.new("Model")
+    char.Name="R6"
+    char:SetAttribute("Armor",65)
+    local points={}
+    local function part(name,size,cf,color)
+        local p=Instance.new("Part")
+        p.Name,p.Anchored,p.Size,p.CFrame,p.Color=name,true,size,cf,color
+        p.TopSurface,p.BottomSurface=Enum.SurfaceType.Smooth,Enum.SurfaceType.Smooth
+        p.Parent=char
+        for _,sign in ipairs(signs) do
+            table.insert(points,cf:PointToWorldSpace(size*sign*0.5))
         end
-        copy:PivotTo(CFrame.identity)
-        local low, high = Vector3.one*1e6, Vector3.one*(-1e6)
-        local corners = {}
-        for _, part in ipairs(copy:GetChildren()) do
-            if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
-                for _, sign in ipairs(signs) do
-                    local p = part.CFrame:PointToWorldSpace(part.Size*sign*0.5)
-                    low, high = low:Min(p), high:Max(p)
-                    table.insert(corners,p)
-                end
-            end
-        end
-        if #corners == 0 then copy:Destroy(); return end
-        local center = (low+high)/2
-        copy:PivotTo(copy:GetPivot()-center)
-        for i,p in ipairs(corners) do corners[i]=p-center end
-        for _, v in ipairs({body,rim,tint}) do v:ClearAllChildren() end
-        avatar, source, points, extent = copy, char, corners, high-low
-        copy.Parent = body
-        -- ViewportFrames do not render Highlight. Tint a white silhouette
-        -- and place a slightly expanded copy behind the avatar for its rim.
-        local mask = copy:Clone()
-        for _,v in ipairs(mask:GetDescendants()) do
-            if v:IsA("Clothing") or v:IsA("ShirtGraphic") or v:IsA("BodyColors")
-                or v:IsA("Decal") or v:IsA("SurfaceAppearance") then
-                v:Destroy()
-            elseif v:IsA("BasePart") then
-                v.Color, v.Material = Color3.new(1,1,1), Enum.Material.Neon
-                if v:IsA("MeshPart") then v.TextureID="" end
-            elseif v:IsA("SpecialMesh") then v.TextureId="" end
-        end
-        mask.Parent = tint
-        mask:Clone().Parent = rim
+        return p
     end
-
-    ui:connection(player.CharacterAppearanceLoaded,function() source=nil end)
-    local function update(dt)
-        data.profile = previewProfile
-        local esplib,style = data.profile,data.profile.style
-        local char = player.Character
-        if not char then return end
-        if char ~= source and os.clock() >= retry then
-            retry = os.clock()+0.5
-            rebuild(char)
+    local skin=rgb(233,201,167)
+    local head=part("Head",Vector3.new(2,1,1),CFrame.new(0,2,0),skin)
+    local mesh=Instance.new("SpecialMesh")
+    mesh.MeshType,mesh.Scale,mesh.Parent=Enum.MeshType.Head,Vector3.one*1.25,head
+    part("Torso",Vector3.new(2,2,1),CFrame.new(0,0.5,0),rgb(84,94,115))
+    for _,sign in ipairs({-1,1}) do
+        local side=sign<0 and "Left" or "Right"
+        part(side.." Arm",Vector3.new(1,2,1),CFrame.new(sign*1.58,0.5,0)*CFrame.Angles(0.12*sign,0,sign*0.09),skin)
+        part(side.." Leg",Vector3.new(1,2,1),CFrame.new(sign*0.54,-1.5,0)*CFrame.Angles(-0.13*sign,0,sign*0.04),rgb(48,52,65))
+    end
+    local mask=char:Clone()
+    for _,p in ipairs(mask:GetChildren()) do p.Color=white end
+    mask.Parent=tint
+    mask:Clone().Parent=rim
+    local face=Instance.new("Decal")
+    face.Texture,face.Parent="rbxasset://textures/face.png",head
+    local humanoid=Instance.new("Humanoid")
+    humanoid.RigType=Enum.HumanoidRigType.R6
+    humanoid.DisplayDistanceType=Enum.HumanoidDisplayDistanceType.None
+    humanoid.Parent=char
+    char.Parent=body
+    local function dress()
+        local live=player.Character
+        if not live then return end
+        for _,item in ipairs(live:GetChildren()) do
+            if item:IsA("Clothing") or item:IsA("BodyColors") or item:IsA("ShirtGraphic") then
+                local old=char:FindFirstChildOfClass(item.ClassName)
+                if old then old:Destroy() end
+                local copy=item:Clone()
+                if copy then copy:ClearAllChildren(); copy.Parent=char end
+            end
         end
-        if not avatar or not points then return end
+    end
+    dress()
+    ui:connection(player.CharacterAppearanceLoaded,dress)
+    local extent=Vector3.new(4.4,5.2,1.5)
+    local function update(dt)
+        data.profile=previewProfile
+        local esplib,style=data.profile,data.profile.style
         if preview.rotate then angle += math.rad(30)*dt end
         if preview.animate then elapsed += dt end
         local area = scene.AbsoluteSize
@@ -623,7 +673,13 @@ local function mountPreview()
         local lit = style.enabled and style.highlight
         rim.Visible, tint.Visible = lit and style.rim, lit
         rim.ImageColor3, tint.ImageColor3 = style.accent,style.tint
-        tint.ImageTransparency = 1-style.opacity/100
+        local opacity=style.alpha*style.opacity/10000
+        tint.ImageTransparency=1-opacity
+        rim.ImageTransparency=1-math.min(1,opacity*1.6)
+        if preview.material~=style.material then
+            preview.material=style.material
+            for _,p in ipairs(mask:GetChildren()) do p.Material=Enum.Material[style.material] end
+        end
         if not style.enabled then return end
         local inset = game:GetService("GuiService"):GetGuiInset()
         local start = scene.AbsolutePosition + inset
@@ -662,8 +718,12 @@ local function mountPreview()
             startAt = start+vec(math.clamp(m.X,5,area.X-5),math.clamp(m.Y,5,area.Y-5))
         end
         data.origin = startAt
-        data.sampleHealth = preview.animate and (0.55+0.45*math.cos(elapsed*1.6)) or 0.75
-        drawOverlay(char,data,player,nil,nil,127,a,b)
+        data.sampleHealth = 0.55+0.45*math.cos(elapsed*1.6)
+        data.project=function(point)
+            local p=cf:PointToObjectSpace(point)
+            return offset+vec(p.X,-p.Y)*(focal/-p.Z)
+        end
+        drawOverlay(char,data,player,humanoid,nil,127,a,b)
     end
 
     ui:connection(run_service.RenderStepped,function(dt)
@@ -675,9 +735,10 @@ local function mountPreview()
     end)
     function preview.show(value)
         preview.enabled = value
-        layout(value)
+        panel.Visible=value
     end
     function preview.dispose()
+        panel:Destroy()
         for _,entry in pairs(data.objects) do entry.object:Remove() end
     end
     return preview
@@ -699,6 +760,7 @@ function espfunctions.show_settings()
         local root=window.root
         local delta=(workspace.CurrentCamera.ViewportSize-root.AbsoluteSize)/2-root.AbsolutePosition
         root.Position+=UDim2.fromOffset(round(delta.X),round(delta.Y))
+        if previewPanel then previewPanel.reset() end
     end
     task.defer(centerMenu)
     if options.preview then previewPanel=mountPreview() end
@@ -903,7 +965,7 @@ function espfunctions.show_settings()
     section:button_holder({})
     section:button({name="Restore Atlanta",callback=function() ui:apply_preset("Atlanta") end})
     if previewPanel then
-        general:toggle({name="ESP Preview",flag="overlay_preview",default=true,enabled=true,callback=previewPanel.show})
+        appearance:toggle({name="R6 Preview",flag="overlay_preview",default=true,enabled=true,callback=previewPanel.show})
     end
     section:toggle({name="Show FPS and Ping",flag="overlay_watermark",
         callback=function(on) perf.enabled=on; watermark.set_visible(on) end})
