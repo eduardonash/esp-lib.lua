@@ -332,7 +332,7 @@ end
 function espfunctions.show_settings()
     if window then window.set_menu_visibility(true); return window end
     ui = options.atlanta or assert(loadstring(game:HttpGet(
-        "https://raw.githubusercontent.com/eduardonash/esp-lib.lua/79bc7b6e0675cc37be31785b5cf290acf4f312d8/atlanta-ui.lua"
+        "https://raw.githubusercontent.com/eduardonash/esp-lib.lua/dcd6cdf8fa1bf504fde9bfc1fe7cdae3d0d4cea1/atlanta-ui.lua"
     )))()
     local view = workspace.CurrentCamera.ViewportSize
     local width = math.clamp(view.X-32, 440, 604)
