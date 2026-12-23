@@ -167,7 +167,16 @@ local function label(data, key, value, color, size, x, y, above, left)
     t.Center, t.Outline, t.OutlineColor = not left, style.stroke, black
     local h = math.ceil(t.TextBounds.Y)
     if h < 1 then h = size end
-    t.Position = vec(x, above and y - h or y)
+    if data.clipStart then
+        local w = t.TextBounds.X
+        local minX = data.clipStart.X + (left and 0 or w/2)
+        local maxX = data.clipEnd.X - (left and w or w/2)
+        x = round(math.clamp(x,minX,math.max(minX,maxX)))
+        y = math.clamp(above and y-h or y,data.clipStart.Y,math.max(data.clipStart.Y,data.clipEnd.Y-h))
+        t.Position = vec(x,y)
+    else
+        t.Position = vec(x, above and y - h or y)
+    end
     return h
 end
 
@@ -208,6 +217,67 @@ local function origin()
     return vec(view.X/2, from == "top" and 0 or from == "center" and view.Y/2 or view.Y)
 end
 
+local function drawOverlay(instance,data,player,humanoid,root,studs,low,high)
+    local a, b = vec(round(low.X), round(low.Y)), vec(round(high.X), round(high.Y))
+    if b.X <= a.X or b.Y <= a.Y then return end
+    local x = round((a.X+b.X)/2)
+    if data.box and esplib.box.enabled then box(data, a, b) end
+    if data.box and style.highlight and not data.sampleHealth then
+        if not data.highlight then
+            local h = Instance.new("Highlight")
+            h.DepthMode = Enum.HighlightDepthMode.Occluded
+            h.Adornee, h.Parent = instance, instance
+            data.highlight = h
+        end
+        local h = data.highlight
+        h.FillColor, h.OutlineColor = style.tint, style.accent
+        h.FillTransparency, h.OutlineTransparency = 1-style.opacity/100, style.rim and 0 or 1
+        h.Enabled, data.lit = true, true
+    end
+    local hp = esplib.healthbar
+    if data.healthbar and hp.enabled and (data.sampleHealth or (humanoid and humanoid.MaxHealth > 0)) then
+        local pct = data.sampleHealth or math.clamp(humanoid.Health/humanoid.MaxHealth,0,1)
+        local width, height = style.width, b.Y-a.Y
+        local left = a.X-style.barGap-width-1
+        rect(data,"track",vec(left-1,a.Y-1),vec(width+2,height+2),hp.outline,3,true,1)
+        if pct > 0 then
+            local amount = math.max(1,round(height*pct))
+            local color = style.dynamic and Color3.fromHSV(pct/3,0.8,1) or hp.fill
+            rect(data,"hp",vec(left,b.Y-amount),vec(width,amount),color,4,true,1)
+        end
+    end
+    local name, dist = esplib.name, esplib.distance
+    if data.name and name.enabled then
+        local title = player and (style.display and player.DisplayName or player.Name) or instance.Name
+        label(data,"name",title,name.fill,name.size,x,a.Y-style.gap,true)
+    end
+    if data.name and style.state and data.sampleHealth then
+        label(data,"state","RUNNING",style.flagColor,style.flagSize,b.X+style.gap,a.Y,false,true)
+    elseif data.name and style.state and humanoid then
+        local state = humanoid:GetState()
+        local flag
+        if humanoid.Sit then flag = "SEATED"
+        elseif state == Enum.HumanoidStateType.Freefall or state == Enum.HumanoidStateType.Jumping then flag = "AIR"
+        elseif root.AssemblyLinearVelocity.Magnitude > 2 then flag = "RUNNING" end
+        if flag then label(data,"state",flag,style.flagColor,style.flagSize,b.X+style.gap,a.Y,false,true) end
+    end
+    local y = b.Y+style.gap
+    if data.distance and dist.enabled then
+        local value = style.units == "Meters" and round(studs*0.28).."m" or round(studs).."st"
+        y += label(data,"distance",value,dist.fill,dist.size,x,y) + style.leading
+    end
+    if data.distance and style.weapon then
+        local tool = instance:FindFirstChildOfClass("Tool")
+        label(data,"tool",tool and tool.Name or (data.sampleHealth and "[ Weapon ]" or "none"),style.weaponColor,dist.size,x,y)
+    end
+    local tracer = esplib.tracer
+    if data.tracer and tracer.enabled then
+        local start, target = data.origin or origin(), (a+b)/2
+        line(data,"lineBack",start,target,tracer.outline,3,1)
+        line(data,"line",start,target,tracer.fill,1,2)
+    end
+end
+
 local function render(instance, data)
     if not style.enabled or not camera then return end
     local model = instance:IsA("Model")
@@ -224,62 +294,7 @@ local function render(instance, data)
     if style.range > 0 and studs > style.range then return end
     local low, high, visible = get_bounding_box(instance)
     if not visible then return end
-    local a, b = vec(round(low.X), round(low.Y)), vec(round(high.X), round(high.Y))
-    if b.X <= a.X or b.Y <= a.Y then return end
-    local x = round((a.X+b.X)/2)
-    if data.box and esplib.box.enabled then box(data, a, b) end
-    if data.box and style.highlight then
-        if not data.highlight then
-            local h = Instance.new("Highlight")
-            h.DepthMode = Enum.HighlightDepthMode.Occluded
-            h.Adornee, h.Parent = instance, instance
-            data.highlight = h
-        end
-        local h = data.highlight
-        h.FillColor, h.OutlineColor = style.tint, style.accent
-        h.FillTransparency, h.OutlineTransparency = 1-style.opacity/100, style.rim and 0 or 1
-        h.Enabled, data.lit = true, true
-    end
-    local hp = esplib.healthbar
-    if data.healthbar and hp.enabled and humanoid and humanoid.MaxHealth > 0 then
-        local pct = math.clamp(humanoid.Health/humanoid.MaxHealth,0,1)
-        local width, height = style.width, b.Y-a.Y
-        local left = a.X-style.barGap-width-1
-        rect(data,"track",vec(left-1,a.Y-1),vec(width+2,height+2),hp.outline,3,true,1)
-        if pct > 0 then
-            local amount = math.max(1,round(height*pct))
-            local color = style.dynamic and Color3.fromHSV(pct/3,0.8,1) or hp.fill
-            rect(data,"hp",vec(left,b.Y-amount),vec(width,amount),color,4,true,1)
-        end
-    end
-    local name, dist = esplib.name, esplib.distance
-    if data.name and name.enabled then
-        local title = player and (style.display and player.DisplayName or player.Name) or instance.Name
-        label(data,"name",title,name.fill,name.size,x,a.Y-style.gap,true)
-    end
-    if data.name and style.state and humanoid then
-        local state = humanoid:GetState()
-        local flag
-        if humanoid.Sit then flag = "SEATED"
-        elseif state == Enum.HumanoidStateType.Freefall or state == Enum.HumanoidStateType.Jumping then flag = "AIR"
-        elseif root.AssemblyLinearVelocity.Magnitude > 2 then flag = "RUNNING" end
-        if flag then label(data,"state",flag,style.flagColor,style.flagSize,b.X+style.gap,a.Y,false,true) end
-    end
-    local y = b.Y+style.gap
-    if data.distance and dist.enabled then
-        local value = style.units == "Meters" and round(studs*0.28).."m" or round(studs).."st"
-        y += label(data,"distance",value,dist.fill,dist.size,x,y) + style.leading
-    end
-    if data.distance and style.weapon then
-        local tool = instance:FindFirstChildOfClass("Tool")
-        label(data,"tool",tool and tool.Name or "none",style.weaponColor,dist.size,x,y)
-    end
-    local tracer = esplib.tracer
-    if data.tracer and tracer.enabled then
-        local start, target = origin(), (a+b)/2
-        line(data,"lineBack",start,target,tracer.outline,3,1)
-        line(data,"line",start,target,tracer.fill,1,2)
-    end
+    drawOverlay(instance,data,player,humanoid,root,studs,low,high)
 end
 
 function espfunctions.remove(instance)
@@ -329,6 +344,197 @@ local function preset(name)
     set("font", name == "Ice" and "Pixel" or "UI")
 end
 
+-- Atlanta's rotating character preview, using the live overlay renderer.
+-- The scene is local to the menu. No preview parts enter Workspace.
+local function mountPreview()
+    local view = workspace.CurrentCamera.ViewportSize
+    local size = vec(math.min(320,view.X-16),math.min(390,view.Y-80))
+    local root = window.root
+    local total = root.AbsoluteSize.X + size.X + 10
+    local left = math.max(8, round((view.X-total)/2))
+    local top = math.max(4, root.AbsolutePosition.Y)
+    if total <= view.X-16 then root.Position = UDim2.fromOffset(left, top) end
+    local preview = {enabled=true, rotate=true, animate=true}
+    local panel = ui:panel({
+        name="ESP Preview", size=UDim2.fromOffset(size.X,size.Y),
+        position=UDim2.fromOffset(math.min(left+root.AbsoluteSize.X+10,view.X-size.X-8),top),
+        hide=function() set("preview",false) end,
+    }).items
+    panel.sgui.Name = "AtlantaESPPreview"
+    local scene = panel.holder
+    scene.ClipsDescendants = true
+    local cam = Instance.new("Camera")
+    cam.FieldOfView = 32
+    cam.Parent = scene
+    local function layer(name, z, expand)
+        local v = Instance.new("ViewportFrame")
+        v.Name, v.ZIndex = name, z
+        v.BackgroundTransparency = 1
+        v.AnchorPoint, v.Position = vec(0.5,0.5), UDim2.fromScale(0.5,0.5)
+        v.Size = UDim2.fromScale(expand,expand)
+        v.CurrentCamera = cam
+        v.Ambient = rgb(205,205,205)
+        v.LightDirection = Vector3.new(-0.5,-1,-0.5)
+        v.Parent = scene
+        return v
+    end
+    local rim = layer("Outline",1,1.025)
+    local body = layer("Avatar",2,1)
+    local tint = layer("Highlight",3,1)
+    local data = {objects={},frame=0,box=true,healthbar=true,name=true,distance=true,tracer=true}
+    local player = players.LocalPlayer
+    local avatar, points, extent, source
+    local angle, elapsed, retry = math.rad(160), 0, 0
+
+    local function rebuild(char)
+        if not char or not char:FindFirstChild("Head") or not char:FindFirstChild("HumanoidRootPart") then return end
+        local original = char.Archivable
+        char.Archivable = true
+        local ok, copy = pcall(char.Clone,char)
+        char.Archivable = original
+        if not ok or not copy then return end
+        for _, obj in ipairs(copy:GetDescendants()) do
+            if obj:IsA("BaseScript") or obj:IsA("ModuleScript") or obj:IsA("Tool")
+                or obj:IsA("Highlight") or obj:IsA("Sound") or obj:IsA("LayerCollector")
+                or obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") then
+                obj:Destroy()
+            elseif obj:IsA("BasePart") then
+                obj.Anchored = true
+                obj.LocalTransparencyModifier = 0
+            end
+        end
+        copy:PivotTo(CFrame.identity)
+        local low, high = Vector3.one*1e6, Vector3.one*(-1e6)
+        local corners = {}
+        for _, part in ipairs(copy:GetChildren()) do
+            if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+                for _, sign in ipairs(signs) do
+                    local p = part.CFrame:PointToWorldSpace(part.Size*sign*0.5)
+                    low, high = low:Min(p), high:Max(p)
+                    table.insert(corners,p)
+                end
+            end
+        end
+        if #corners == 0 then copy:Destroy(); return end
+        local center = (low+high)/2
+        copy:PivotTo(copy:GetPivot()-center)
+        for i,p in ipairs(corners) do corners[i]=p-center end
+        for _, v in ipairs({body,rim,tint}) do v:ClearAllChildren() end
+        avatar, source, points, extent = copy, char, corners, high-low
+        copy.Parent = body
+        -- ViewportFrames do not render Highlight. Tint a white silhouette
+        -- and place a slightly expanded copy behind the avatar for its rim.
+        local mask = copy:Clone()
+        for _,v in ipairs(mask:GetDescendants()) do
+            if v:IsA("Clothing") or v:IsA("ShirtGraphic") or v:IsA("BodyColors")
+                or v:IsA("Decal") or v:IsA("SurfaceAppearance") then
+                v:Destroy()
+            elseif v:IsA("BasePart") then
+                v.Color, v.Material = Color3.new(1,1,1), Enum.Material.Neon
+                if v:IsA("MeshPart") then v.TextureID="" end
+            elseif v:IsA("SpecialMesh") then v.TextureId="" end
+        end
+        mask.Parent = tint
+        mask:Clone().Parent = rim
+    end
+
+    ui:connection(player.CharacterAppearanceLoaded,function() source=nil end)
+    local function update(dt)
+        local char = player.Character
+        if not char then return end
+        if char ~= source and os.clock() >= retry then
+            retry = os.clock()+0.5
+            rebuild(char)
+        end
+        if not avatar or not points then return end
+        if preview.rotate then angle += math.rad(30)*dt end
+        if preview.animate then elapsed += dt end
+        local area = scene.AbsoluteSize
+        if area.X < 1 or area.Y < 1 then return end
+        local focal = area.Y/(2*math.tan(math.rad(cam.FieldOfView)*0.5))
+        -- Reserve room for labels and large calibration offsets. Shift only
+        -- the preview camera, keeping the configured pixel offset intact.
+        local padding = math.max(1,esplib.box.padding or 1)
+        local rows = (esplib.distance.enabled and 1 or 0)+(style.weapon and 1 or 0)
+        local above = style.gap+(esplib.name.enabled and esplib.name.size or 0)+6
+        local below = style.gap+rows*(esplib.distance.size+style.leading+2)+6
+        local right = style.state and style.flagSize*5+style.gap or 8
+        local leftPad = style.width+style.barGap+6
+        local roomX = math.max(36,area.X-leftPad-right-math.abs(esplib.offset.X))
+        local roomY = math.max(36,area.Y-above-below-math.abs(esplib.offset.Y))
+        local fitX = math.min(area.X*0.55,roomX/padding)
+        local fitY = math.min(area.Y*0.59,roomY/padding)
+        local radius = focal*math.max(extent.Y/fitY,extent.X/fitX)+extent.Z/2
+        local cf = CFrame.Angles(0,angle,0)*CFrame.new(0,0,radius)
+        cam.CFrame = cf
+        if not style.enabled then
+            for _,layerView in ipairs({body,tint,rim}) do layerView.Position=UDim2.fromScale(0.5,0.5) end
+        end
+        local lit = style.enabled and style.highlight
+        rim.Visible, tint.Visible = lit and style.rim, lit
+        rim.ImageColor3, tint.ImageColor3 = style.accent,style.tint
+        tint.ImageTransparency = 1-style.opacity/100
+        if not style.enabled then return end
+        local inset = game:GetService("GuiService"):GetGuiInset()
+        local start = scene.AbsolutePosition + inset
+        data.clipStart, data.clipEnd = start+vec(4,4), start+area-vec(4,4)
+        local center = start + area/2
+        local low, high = vec(1e6,1e6),vec(-1e6,-1e6)
+        for _, point in ipairs(points) do
+            local p = cf:PointToObjectSpace(point)
+            local pixel = vec(p.X,-p.Y)*(focal/-p.Z)
+            low, high = low:Min(pixel), high:Max(pixel)
+        end
+        local margin = (high-low)*(padding-1)*0.5
+        local half = area/2
+        local function adjust(minimum,maximum)
+            if minimum > maximum then return (minimum+maximum)/2 end
+            return math.clamp(0,minimum,maximum)
+        end
+        local base = center + esplib.offset
+        local dx = adjust(leftPad-half.X-low.X+margin.X-esplib.offset.X,
+            half.X-right-high.X-margin.X-esplib.offset.X)
+        local dy = adjust(above-half.Y-low.Y+margin.Y-esplib.offset.Y,
+            half.Y-below-high.Y-margin.Y-esplib.offset.Y)
+        local shift = vec(round(dx),round(dy))
+        for _,layerView in ipairs({body,tint,rim}) do
+            layerView.Position = UDim2.new(0.5,shift.X,0.5,shift.Y)
+        end
+        local offset = base + shift
+        local a,b = low-margin+offset, high+margin+offset
+        local from = esplib.tracer.from
+        local startAt = center + vec(0,area.Y/2-8)
+        if from == "top" then startAt = center-vec(0,area.Y/2-8)
+        elseif from == "center" then startAt = center
+        elseif from == "head" then startAt = center+shift+vec(0,low.Y+12)
+        elseif from == "mouse" then
+            local m = user_input_service:GetMouseLocation()-start
+            startAt = start+vec(math.clamp(m.X,5,area.X-5),math.clamp(m.Y,5,area.Y-5))
+        end
+        data.origin = startAt
+        data.sampleHealth = preview.animate and (0.55+0.45*math.cos(elapsed*1.6)) or 0.75
+        drawOverlay(char,data,player,nil,nil,127,a,b)
+    end
+
+    ui:connection(run_service.RenderStepped,function(dt)
+        data.frame += 1
+        if window.opened and preview.enabled and panel.sgui.Enabled then update(dt) end
+        for _,entry in pairs(data.objects) do
+            if entry.frame ~= data.frame then entry.object.Visible=false end
+        end
+    end)
+    function preview.show(value)
+        preview.enabled = value
+        panel.sgui.Enabled = value and window.opened
+    end
+    function preview.dispose()
+        for _,entry in pairs(data.objects) do entry.object:Remove() end
+    end
+    return preview
+end
+
+
+local previewPanel
 function espfunctions.show_settings()
     if window then window.set_menu_visibility(true); return window end
     ui = options.atlanta or assert(loadstring(game:HttpGet(
@@ -338,6 +544,7 @@ function espfunctions.show_settings()
     local width = math.clamp(view.X-32, 440, 604)
     local height = math.clamp(view.Y-112, 330, 442)
     window = ui:window({name = "Player ESP   |   Right Shift", size = UDim2.fromOffset(width,height)})
+    previewPanel = mountPreview()
     local watermark = ui:watermark({default="Player ESP"})
     local perf = {enabled=false}
     watermark.set_visible(false)
@@ -379,6 +586,7 @@ function espfunctions.show_settings()
         p.default, p.enabled, p.color = obj[key], obj[key], obj[key]
         p.callback = function(value)
             obj[key] = value
+            if id == "preview" then previewPanel.show(value) end
             if id == "watermark" then watermark.set_visible(value) end
             if kind == "toggle" then refresh() end
         end
@@ -424,6 +632,10 @@ function espfunctions.show_settings()
     for _, name in ipairs({"Ice","Rose","Neon"}) do
         themes:button({name=name, callback=function() preset(name) end})
     end
+
+    toggle(themes,"preview","ESP Preview",previewPanel,"enabled")
+    toggle(themes,"rotate","Rotate Avatar",previewPanel,"rotate")
+    toggle(themes,"animate","Animate Health",previewPanel,"animate")
 
     local light = feature(section(right,"Character"),"highlight","Highlight")
     color(light,"tint","Fill Color")
@@ -499,6 +711,7 @@ end
 
 function espfunctions.unload()
     if keyConnection then keyConnection:Disconnect(); keyConnection = nil end
+    if previewPanel then previewPanel.dispose(); previewPanel = nil end
     if ui then ui:unload_menu(); window, ui = nil, nil end
 
     if renderKey then run_service:UnbindFromRenderStep(renderKey); renderKey = nil end
