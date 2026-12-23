@@ -3,9 +3,9 @@ local env = getgenv()
 if env.Priv9PlayerOverlay then env.Priv9PlayerOverlay.unload() end
 if env.AtlantaPlayerOverlay then env.AtlantaPlayerOverlay.unload() end
 
-local url = "https://raw.githubusercontent.com/eduardonash/esp-lib.lua/9ea22d404c8b033001c1964dae33121ddf1abc3d/source.lua"
+local url = "https://raw.githubusercontent.com/eduardonash/esp-lib.lua/6e3baf5f5e15a4f45e40d1595e46c71c20cae95f/source.lua"
 local esp = loadstring(game:HttpGet(url))({
-    isolated = true, excludeAccessories = true, showSettings = true, preset = "Ice", theme = "Bordeaux",
+    isolated = true, excludeAccessories = true, showSettings = true, preset = "Ice", theme = "Bordeaux", syncTheme = true,
 })
 
 local connections = {}
