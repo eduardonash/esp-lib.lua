@@ -672,10 +672,8 @@ function espfunctions.show_settings()
     end
 
     local firstTab=window:tab({name="Players"})
-    local world=window:tab({name="World"})
     local client=window:tab({name="Settings"})
     local general=firstTab:column():section({name="Player ESP"})
-    local objects=world:column():section({name="World"})
     local menu=client:column():section({name="Interface"})
     local function playerPage(name,profile)
         local section=general
@@ -774,15 +772,6 @@ function espfunctions.show_settings()
     end
     if not options.settings and not options.disableCorners then esplib.box.type="corner" end
     playerPage("Players",esplib)
-    local hasWorld=false
-    for _,label in ipairs({"Dropped Weapons","Grenade Trajectory","Bomb Timer","Defuse Kit"}) do
-        local handler=options.world and options.world[label]
-        if handler then
-            hasWorld=true
-            objects:toggle({name=label,flag="world_"..label,callback=handler})
-        end
-    end
-    if not hasWorld then objects:label({name="No world overlays for this game."}) end
     local section=menu
     ui:theme_chart(section)
     ui.on_theme_changed=syncColors
