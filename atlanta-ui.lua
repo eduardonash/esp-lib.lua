@@ -416,6 +416,10 @@ local config_holder
                 local viewport_x = camera.ViewportSize.X
                 local viewport_y = camera.ViewportSize.Y
 
+                if frame:GetAttribute("FreeDrag") then
+                    frame.Position = start_size + dim_offset(input.Position.X-start.X, input.Position.Y-start.Y)
+                    return
+                end
                 local current_position = dim2(
                     0,
                     clamp(
