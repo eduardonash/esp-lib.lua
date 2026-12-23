@@ -421,13 +421,13 @@ local config_holder
                     clamp(
                         start_size.X.Offset + (input.Position.X - start.X),
                         0,
-                        viewport_x - frame.Size.X.Offset
+                        math.max(0,viewport_x - frame.AbsoluteSize.X)
                     ),
                     0,
                     clamp(
                         start_size.Y.Offset + (input.Position.Y - start.Y),
                         0,
-                        viewport_y - frame.Size.Y.Offset
+                        math.max(0,viewport_y - frame.AbsoluteSize.Y)
                     )
                 )
 
@@ -563,6 +563,7 @@ local config_holder
 
     function library:apply_stroke(parent)
         local stroke = library:create("UIStroke", {
+            Name = "AtlantaTextStroke",
             Parent = parent,
             Color = themes.preset.text_outline,
             LineJoinMode = Enum.LineJoinMode.Miter
@@ -572,6 +573,10 @@ local config_holder
     end
 
     function library:create(instance, options)
+        if instance == "UIStroke" and options.Parent and not options.ApplyStrokeMode then
+            local existing = options.Parent:FindFirstChild("AtlantaTextStroke")
+            if existing then return existing end
+        end
         local ins = Instance.new(instance)
 
         for prop, value in next, options do
@@ -683,6 +688,52 @@ local config_holder
         return cfg
     end
 
+    -- Keep Tahoma at native 12px. Resize geometry in whole pixels only.
+    local uiPixels = 13
+    local stylePanel
+    local panels, controls = {}, {}
+    local function scaled(n)
+        return math.round(n * uiPixels / 12)
+    end
+
+    local function sizeControl(item, base)
+        local extra = uiPixels - 12
+        if item:IsA("UIListLayout") then
+            item.Padding = dim(0,4+extra)
+        else
+            item.Size = dim2(base.X.Scale,base.X.Offset + (base.X.Scale == 0 and 2*extra or 0),
+                base.Y.Scale,base.Y.Offset + 2*extra)
+        end
+    end
+
+    local function fitControl(item)
+        local base = item:IsA("UIListLayout") and true or item.Size
+        controls[item] = base
+        sizeControl(item,base)
+    end
+
+    function library:set_ui_size(pixels)
+        pixels = math.clamp(math.round(pixels),12,15)
+        if pixels == uiPixels then return end
+        local ratio = pixels/uiPixels
+        uiPixels = pixels
+        local pivot = stylePanel and vec2(stylePanel.Position.X.Offset,stylePanel.Position.Y.Offset)
+            or camera.ViewportSize/2
+        for frame, original in pairs(panels) do
+            local old = frame.Position
+            local pos = pivot + (vec2(old.X.Offset,old.Y.Offset)-pivot)*ratio
+            local size = frame.Size
+            local w = math.max(original.X.Offset, math.round(size.X.Offset*ratio))
+            local h = math.max(original.Y.Offset, math.round(size.Y.Offset*ratio))
+            frame.Size = dim2(size.X.Scale,w,size.Y.Scale,h)
+            frame.Position = dim_offset(math.clamp(math.round(pos.X),0,math.max(0,camera.ViewportSize.X-w)),
+                math.clamp(math.round(pos.Y),0,math.max(0,camera.ViewportSize.Y-h-60)))
+        end
+        for item,base in pairs(controls) do
+            if item.Parent then sizeControl(item,base) else controls[item] = nil end
+        end
+    end
+
     function library:panel(options)
         local cfg = {
             name = options.text or options.name or "Window",
@@ -718,7 +769,9 @@ local config_holder
                     BackgroundColor3 = themes.preset.outline
                 })
                 library:draggify(items.main_holder)
+                panels[items.main_holder] = cfg.size
                 library:make_resizable(items.main_holder)
+                items.main_holder.Size = dim2(cfg.size.X.Scale, scaled(cfg.size.X.Offset), cfg.size.Y.Scale, scaled(cfg.size.Y.Offset))
 
                 local Close = library:create( "TextButton" , {
                     Parent = items.main_holder;
@@ -1060,11 +1113,11 @@ local config_holder
             })
 
             library:apply_theme(UIGradient, "contrast", "Color")
-            library:make_resizable(items.main_holder)
         --
 
         window.panel = main_window.items.sgui
         window.root = main_window.items.main_holder
+        stylePanel = window.root
         return setmetatable(window, library)
     end
     function library:watermark(options)
@@ -1442,13 +1495,14 @@ local config_holder
         })
         cfg.holder = elements
 
-        library:create("UIListLayout", {
+        local rows = library:create("UIListLayout", {
             Parent = elements,
             Padding = dim(0, 4),
             HorizontalAlignment = Enum.HorizontalAlignment.Center,
             SortOrder = Enum.SortOrder.LayoutOrder
         })
 
+        fitControl(rows)
         library:create("UIPadding", {
             Parent = ScrollingFrame,
             PaddingBottom = dim(0, 10)
@@ -1553,6 +1607,7 @@ local config_holder
                 AutoButtonColor = false,
             }) library:apply_theme(slider, "outline", "BackgroundColor3")
 
+            fitControl(slider)
             if not cfg.input_disabled then
                 library:hoverify(slider_REAL, slider)
             end
@@ -1778,7 +1833,7 @@ local config_holder
                 Text = cfg.name,
                 Name = "text",
                 BackgroundTransparency = 1,
-                Size = dim2(0, 0, 1, -1),
+                Size = dim2(0, 0, 1, 0),
                 BorderSizePixel = 0,
                 AutomaticSize = Enum.AutomaticSize.X,
                 TextSize = 12,
@@ -1793,10 +1848,12 @@ local config_holder
             library:create("UIListLayout", {
                 Parent = left_components,
                 Padding = dim(0, 5),
+                VerticalAlignment = Enum.VerticalAlignment.Center,
                 Name = "_",
                 FillDirection = Enum.FillDirection.Horizontal
             })
 
+            fitControl(left_components)
             local toggle = library:create("TextButton", {
                 Parent = left_components,
                 Name = "!toggle",
@@ -1809,6 +1866,7 @@ local config_holder
                 ZIndex = 1,
                 BackgroundColor3 = themes.preset.outline
             }) library:apply_theme(toggle, "outline", "BackgroundColor3")
+            fitControl(toggle)
             library:apply_theme(toggle, "accent", "BackgroundColor3")
 
             local inline = library:create("Frame", {
@@ -2606,6 +2664,7 @@ local config_holder
                 AutoButtonColor = false,
             }) library:apply_theme(dropdown, "outline", "BackgroundColor3")
 
+            fitControl(dropdown)
             library:hoverify(dropdown_REAL, dropdown)
 
             local inline = library:create("Frame", {
@@ -2718,7 +2777,7 @@ local config_holder
                 BorderColor3 = rgb(0, 0, 0),
                 Name = "dropdown_holder",
                 BackgroundTransparency = 1,
-                Position = dim2(0, dropdown.AbsolutePosition.X + 1, 0, dropdown.AbsolutePosition.Y + 22),
+                Position = dim2(0, dropdown.AbsolutePosition.X + 1, 0, dropdown.AbsolutePosition.Y + dropdown.AbsoluteSize.Y + 4),
                 Size = dim2(0, dropdown.AbsoluteSize.X, 0, cfg.scrolling and 180 or 0),
                 BorderSizePixel = 0,
                 AutomaticSize = cfg.scrolling and Enum.AutomaticSize.None or Enum.AutomaticSize.Y,
@@ -2847,7 +2906,7 @@ local config_holder
                 end
 
                 dropdown_holder.Size = dim2(0, dropdown.AbsoluteSize.X, 0, dropdown_holder.Size.Y.Offset)
-                dropdown_holder.Position = dim2(0, dropdown.AbsolutePosition.X + 1, 0, dropdown.AbsolutePosition.Y + 22)
+                dropdown_holder.Position = dim2(0, dropdown.AbsolutePosition.X + 1, 0, dropdown.AbsolutePosition.Y + dropdown.AbsoluteSize.Y + 4)
             end
         end
 
@@ -3012,6 +3071,7 @@ local config_holder
             Text = ""
         })
 
+        fitControl(button)
         library:hoverify(button, button)
 
         library:apply_theme(button, "outline", "BackgroundColor3")
