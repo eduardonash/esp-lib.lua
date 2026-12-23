@@ -539,7 +539,7 @@ local previewPanel
 function espfunctions.show_settings()
     if window then window.set_menu_visibility(true); return window end
     ui = options.atlanta or assert(loadstring(game:HttpGet(
-        "https://raw.githubusercontent.com/eduardonash/esp-lib.lua/40a4cba1a2bafcea1514a98ff815d75565cc5dce/atlanta-ui.lua"
+        "https://raw.githubusercontent.com/eduardonash/esp-lib.lua/f8c90412ad31c0ba625c28891597b9f43164051a/atlanta-ui.lua"
     )))()
     local view = workspace.CurrentCamera.ViewportSize
     local width = math.clamp(view.X-32, 440, 604)
@@ -704,6 +704,16 @@ function espfunctions.show_settings()
     local flag = feature(section(right,"Movement"),"state","Show Movement State")
     color(flag,"flagColor","State Color")
     slider(flag,"flagSize","State Size",9,20)
+    -- UI themes and the three ESP rendering presets use independent state.
+    if ui.theme_chart then
+        local styleTab = window:tab({name="Style"})
+        local themeSection = section(styleTab:column(), "Menu Theme")
+        ui:theme_chart(themeSection)
+        themeSection:button_holder({})
+        themeSection:button({name="Restore Atlanta", callback=function() ui:apply_preset("Atlanta") end})
+        if not ui:apply_preset(options.theme or "Atlanta") then ui:apply_preset("Atlanta") end
+        window.open_style = styleTab.open_tab
+    end
     keyConnection = user_input_service.InputBegan:Connect(function(input, consumed)
         if not consumed and input.KeyCode == Enum.KeyCode.RightShift then
             window.set_menu_visibility(not window.opened)
