@@ -330,45 +330,70 @@ local function preset(name)
 end
 
 function espfunctions.show_settings()
-    if window then window.toggle_menu(true); return window end
-    ui = options.priv9
-    if not ui then
-        local source = game:HttpGet(
-            "https://raw.githubusercontent.com/i77lhm/Libraries/765f209d2e18f8966c5c34b028c81badaccdd1a3/Priv9/Library.lua"
-        )
-        -- Priv9 normally deletes and recreates shared font descriptors on load.
-        -- Reuse installed fonts and leave existing files intact.
-        local cache = [[
-            local write, exists = writefile, isfile
-            local function delfile() end
-            local function writefile(path, data)
-                if not exists(path) then write(path, data) end
-            end
-        ]]
-        -- Register the watermark timer with Priv9 so unloading disconnects it.
-        source = source:gsub("run%.RenderStepped:Connect%(", "library:connection(run.RenderStepped, ")
-        ui = assert(loadstring(cache .. source))()
-    end
-    ui:update_theme("1", rgb(64,108,146))
-    ui:update_theme("2", rgb(74,83,134))
-    ui:update_theme("3", rgb(113,76,128))
+    if window then window.set_menu_visibility(true); return window end
+    ui = options.atlanta or assert(loadstring(game:HttpGet(
+        "https://raw.githubusercontent.com/eduardonash/esp-lib.lua/79bc7b6e0675cc37be31785b5cf290acf4f312d8/atlanta-ui.lua"
+    )))()
     local view = workspace.CurrentCamera.ViewportSize
-    local width = math.clamp(view.X-32, 440, 600)
-    local height = math.clamp(view.Y-32, 300, 360)
+    local width = math.clamp(view.X-32, 440, 604)
+    local height = math.clamp(view.Y-112, 330, 442)
     window = ui:window({name = "Player ESP   |   Right Shift", size = UDim2.fromOffset(width,height)})
-    window.main_outline.Position = UDim2.fromOffset(round((view.X-width)/2),round((view.Y-height)/2))
-    ui.watermark_outline.Visible = false
+    local watermark = ui:watermark({default="Player ESP"})
+    local perf = {enabled=false}
+    watermark.set_visible(false)
+    local frames, start = 0, os.clock()
+    ui:connection(run_service.RenderStepped, function()
+        frames += 1
+        local elapsed = os.clock()-start
+        if elapsed >= 1 then
+            if perf.enabled then
+                watermark.change_text(string.format("%d FPS   |   %d ms",round(frames/elapsed),
+                    round(players.LocalPlayer:GetNetworkPing()*1000)))
+            end
+            frames, start = 0, os.clock()
+        end
+    end)
+    local firstTab
     local function columns(title)
         local tab = window:tab({name = title})
-        return tab:column({}), tab:column({})
+        firstTab = firstTab or tab
+        return tab:column(), tab:column()
     end
     local function section(col, title) return col:section({name = title}) end
+    -- Atlanta color pickers attach to a label. Fold each row with its parent.
+    local rows = {}
+    local function refresh()
+        for _, row in ipairs(rows) do
+            local visible = true
+            local parent = row.parent
+            while parent do
+                if not parent.object[parent.key] then visible = false; break end
+                parent = parent.parent
+            end
+            row.control.set_element_visible(visible)
+        end
+    end
     local function bind(group, kind, id, title, obj, key, args)
         local p = args or {}
         p.name, p.flag = title, "overlay_"..id
         p.default, p.enabled, p.color = obj[key], obj[key], obj[key]
-        p.callback = function(value) obj[key] = value end
-        controls[id] = group[kind](group, p)
+        p.callback = function(value)
+            obj[key] = value
+            if id == "watermark" then watermark.set_visible(value) end
+            if kind == "toggle" then refresh() end
+        end
+        local host = group.sectionHost or group
+        local row
+        if kind == "colorpicker" then
+            row = host:label({name=title})
+            controls[id] = row:colorpicker(p)
+        else
+            row = host[kind](host, p)
+            controls[id] = row
+        end
+        if group.sectionHost then
+            table.insert(rows,{parent=group,control=row})
+        end
     end
     local function toggle(group,id,title,obj,key)
         bind(group,"toggle",id,title,obj or style,key or id)
@@ -382,10 +407,10 @@ function espfunctions.show_settings()
     local function choice(group,id,title,items,obj,key)
         bind(group,"dropdown",id,title,obj or style,key or id,{items=items})
     end
-    -- Priv9 folding toggles keep disabled features out of the way.
     local function feature(group,id,title,obj,key)
-        bind(group,"toggle",id,title,obj or style,key or id,{folding=true})
-        return controls[id]
+        toggle(group,id,title,obj,key)
+        return {sectionHost=group.sectionHost or group, parent=group.sectionHost and group,
+            object=obj or style, key=key or id}
     end
 
     local left, right = columns("Players")
@@ -395,6 +420,7 @@ function espfunctions.show_settings()
     toggle(general,"dead","Show Dead Players")
     slider(general,"range","Max Studs (0 = All)",0,5000)
     local themes = section(left,"Style Presets")
+    themes:button_holder({})
     for _, name in ipairs({"Ice","Rose","Neon"}) do
         themes:button({name=name, callback=function() preset(name) end})
     end
@@ -407,9 +433,10 @@ function espfunctions.show_settings()
     local traces = feature(section(right,"Tracers"),"lines","Show Tracers",esplib.tracer,"enabled")
     choice(traces,"from","Origin",{"mouse","top","center","bottom","head"},esplib.tracer,"from")
     color(traces,"traceColor","Tracer Color",esplib.tracer,"fill")
-    local menu = section(right,"Menu")
-    toggle(menu,"watermark","Show FPS and Ping",ui.watermark_outline,"Visible")
-    menu:button({name="Hide Menu (Right Shift)",callback=function() window.toggle_menu(false) end})
+    local menu = general
+    toggle(menu,"watermark","Show FPS and Ping",perf,"enabled")
+    menu:button_holder({})
+    menu:button({name="Hide Menu (Right Shift)",callback=function() window.set_menu_visibility(false) end})
 
     left, right = columns("Boxes & Health")
     local frame = feature(section(left,"Box ESP"),"boxes","Show Boxes",esplib.box,"enabled")
@@ -435,6 +462,7 @@ function espfunctions.show_settings()
                 esplib.offset = axis=="X" and vec(n,old.Y) or vec(old.X,n)
             end})
     end
+    align:button_holder({})
     align:button({name="Reset Position and Scale",callback=function()
         set("X",0); set("Y",0); set("padding",104)
     end})
@@ -460,16 +488,18 @@ function espfunctions.show_settings()
     slider(flag,"flagSize","State Size",9,20)
     keyConnection = user_input_service.InputBegan:Connect(function(input, consumed)
         if not consumed and input.KeyCode == Enum.KeyCode.RightShift then
-            window.toggle_menu(not window.main_outline.Visible)
+            window.set_menu_visibility(not window.opened)
         end
     end)
     if options.preset and palettes[options.preset] then preset(options.preset) end
+    refresh()
+    firstTab.open_tab()
     return window
 end
 
 function espfunctions.unload()
     if keyConnection then keyConnection:Disconnect(); keyConnection = nil end
-    if window then ui:unload_menu(); window, ui = nil, nil end
+    if ui then ui:unload_menu(); window, ui = nil, nil end
 
     if renderKey then run_service:UnbindFromRenderStep(renderKey); renderKey = nil end
     for instance in pairs(espinstances) do espfunctions.remove(instance) end
@@ -494,7 +524,7 @@ if options.showSettings then
     local ok, err = pcall(espfunctions.show_settings)
     if not ok then
         espfunctions.unload()
-        error("Unable to start Priv9: "..tostring(err))
+        error("Unable to start Atlanta: "..tostring(err))
     end
 end
 return esplib
