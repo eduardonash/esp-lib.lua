@@ -84,35 +84,25 @@ local function get_bounding_box(instance)
         root = instance:FindFirstChild("HumanoidRootPart") or instance.PrimaryPart or parts[1]
     end
     if not root or not root.Parent then return Vector2.zero, Vector2.zero, false end
-    local frame = root.CFrame
-    local low, high = Vector3.new(math.huge,math.huge,math.huge), Vector3.new(-math.huge,-math.huge,-math.huge)
-    local count = 0
+    -- Project actual part corners. Empty corners of a combined 3D box
+    -- can pull one side outward when the camera is close or off-axis.
+    local min, max = Vector2.new(math.huge,math.huge), Vector2.new(-math.huge,-math.huge)
     for _, part in ipairs(parts) do
         if part.Parent then
-            local cf = frame:ToObjectSpace(part.CFrame)
-            local half = part.Size * 0.5
-            local r, u, l = cf.RightVector, cf.UpVector, cf.LookVector
-            local extent = Vector3.new(
-                math.abs(r.X)*half.X + math.abs(u.X)*half.Y + math.abs(l.X)*half.Z,
-                math.abs(r.Y)*half.X + math.abs(u.Y)*half.Y + math.abs(l.Y)*half.Z,
-                math.abs(r.Z)*half.X + math.abs(u.Z)*half.Y + math.abs(l.Z)*half.Z)
-            low, high = low:Min(cf.Position-extent), high:Max(cf.Position+extent)
-            count = count + 1
+            local frame, half = part.CFrame, part.Size * 0.5
+            for _, sign in ipairs(signs) do
+                local point = frame:PointToWorldSpace(half * sign)
+                local projected = camera:WorldToViewportPoint(point)
+                if projected.Z <= 0.1 then return Vector2.zero, Vector2.zero, false end
+                local pixel = Vector2.new(projected.X, projected.Y)
+                min, max = min:Min(pixel), max:Max(pixel)
+            end
         end
     end
-    if count == 0 then return Vector2.zero, Vector2.zero, false end
-    local center = (low+high)*0.5
-    local half = (high-low)*0.5*math.max(1, esplib.box.padding or 1)
-    local min, max = Vector2.new(math.huge,math.huge), Vector2.new(-math.huge,-math.huge)
-    for _, sign in ipairs(signs) do
-        local point = frame:PointToWorldSpace(center + half*sign)
-        local projected = camera:WorldToViewportPoint(point)
-        -- Hide near-plane intersections instead of generating enormous boxes.
-        if projected.Z <= 0.1 then return Vector2.zero, Vector2.zero, false end
-        local pixel = Vector2.new(projected.X, projected.Y)
-        -- Offscreen corners still contribute: don't chop off heads/feet.
-        min, max = min:Min(pixel), max:Max(pixel)
-    end
+    if min.X == math.huge then return Vector2.zero, Vector2.zero, false end
+    local margin = (max - min) * (math.max(1, esplib.box.padding or 1) - 1) * 0.5
+    local offset = esplib.offset or Vector2.zero
+    min, max = min - margin + offset, max + margin + offset
     local view = camera.ViewportSize
     return min, max, max.X >= 0 and max.Y >= 0 and min.X <= view.X and min.Y <= view.Y
 end
@@ -218,7 +208,7 @@ function espfunctions.add_tracer(instance)
 end
 
 -- // main thread
-local renderConnection
+local renderKey
 function espfunctions.update(currentCamera)
     camera = currentCamera or workspace.CurrentCamera
     if not camera then return end
@@ -486,8 +476,98 @@ function espfunctions.remove(instance)
     espinstances[instance], bodycache[instance] = nil, nil
 end
 
+local panel, keyConnection
+function espfunctions.show_settings()
+    if panel then panel.Enabled = true; return end
+    local function create(class, parent, props)
+        local item = Instance.new(class)
+        for key, value in pairs(props) do item[key] = value end
+        item.Parent = parent
+        return item
+    end
+    panel = create("ScreenGui", players.LocalPlayer:WaitForChild("PlayerGui"), {
+        Name = "OverlaySettings", ResetOnSpawn = false, DisplayOrder = 25,
+    })
+    local card = create("Frame", panel, {
+        Position = UDim2.fromOffset(16, 16), Size = UDim2.fromOffset(248, 368),
+        BackgroundColor3 = Color3.fromRGB(19, 24, 34), BorderSizePixel = 0,
+    })
+    create("UICorner", card, {})
+    local accent = Color3.fromRGB(105, 228, 199)
+    local muted = Color3.fromRGB(163, 176, 197)
+    local function control(label, x, row, width, action)
+        local widget = create(action and "TextButton" or "TextLabel", card, {
+            Text = label, Font = Enum.Font.GothamMedium, TextSize = 13,
+            TextColor3 = action and accent or Color3.fromRGB(232, 239, 248),
+            BackgroundColor3 = Color3.fromRGB(34, 43, 58),
+            BackgroundTransparency = action and 0 or 1, BorderSizePixel = 0,
+            TextXAlignment = action and Enum.TextXAlignment.Center or Enum.TextXAlignment.Left,
+            Position = UDim2.fromOffset(x, 10 + row * 32), Size = UDim2.fromOffset(width, 27),
+        })
+        if action then
+            create("UICorner", widget, {CornerRadius = UDim.new(0, 6)})
+            widget.Activated:Connect(action)
+        end
+        return widget
+    end
+    control("OVERLAY", 14, 0, 100).TextColor3 = accent
+    control("Right Shift", 150, 0, 85).TextColor3 = muted
+    for row, entry in ipairs({{"Boxes","box"}, {"Health","healthbar"}, {"Names","name"},
+        {"Distance","distance"}, {"Tracers","tracer"}}) do
+        local setting = esplib[entry[2]]
+        control(entry[1], 14, row, 125)
+        local button
+        local function refresh()
+            button.Text = setting.enabled and "On" or "Off"
+            button.TextColor3 = setting.enabled and accent or muted
+        end
+        button = control("", 160, row, 75, function()
+            setting.enabled = not setting.enabled
+            refresh()
+        end)
+        refresh()
+    end
+    local function stepper(label, row, change)
+        control(label, 14, row, 95)
+        local value = control("", 157, row, 43)
+        value.TextXAlignment = Enum.TextXAlignment.Center
+        local function adjust(delta) value.Text = tostring(change(delta)) end
+        control("-", 116, row, 34, function() adjust(-1) end)
+        control("+", 201, row, 34, function() adjust(1) end)
+        adjust(0)
+        return adjust
+    end
+    stepper("Box size", 6, function(delta)
+        local percent = math.clamp(math.round((esplib.box.padding or 1)*100) + delta, 100, 200)
+        esplib.box.padding = percent / 100
+        return percent .. "%"
+    end)
+    esplib.offset = esplib.offset or Vector2.zero
+    local function axis(label, row, direction, key)
+        return stepper(label, row, function(delta)
+            esplib.offset = esplib.offset + direction * delta
+            return esplib.offset[key]
+        end)
+    end
+    local horizontal = axis("X offset (px)", 7, Vector2.new(1,0), "X")
+    local vertical = axis("Y offset (px)", 8, Vector2.new(0,1), "Y")
+    control("Reset offsets", 14, 9, 221, function()
+        esplib.offset = Vector2.zero
+        horizontal(0)
+        vertical(0)
+    end)
+    control("Hide panel", 14, 10, 221, function() panel.Enabled = false end)
+    keyConnection = user_input_service.InputBegan:Connect(function(input, consumed)
+        if not consumed and input.KeyCode == Enum.KeyCode.RightShift then
+            panel.Enabled = not panel.Enabled
+        end
+    end)
+end
+
 function espfunctions.unload()
-    if renderConnection then renderConnection:Disconnect(); renderConnection = nil end
+    if keyConnection then keyConnection:Disconnect(); keyConnection = nil end
+    if panel then panel:Destroy(); panel = nil end
+    if renderKey then run_service:UnbindFromRenderStep(renderKey); renderKey = nil end
     for instance in pairs(espinstances) do espfunctions.remove(instance) end
 end
 
@@ -497,7 +577,8 @@ espfunctions.get_bounds = function(instance, currentCamera)
     return get_bounding_box(instance)
 end
 if not options.manualUpdate then
-    renderConnection = run_service.RenderStepped:Connect(function() espfunctions.update() end)
+    renderKey = "ESP_" .. game:GetService("HttpService"):GenerateGUID(false)
+    run_service:BindToRenderStep(renderKey, Enum.RenderPriority.Last.Value, function() espfunctions.update() end)
 end
 
 -- // return
@@ -505,4 +586,5 @@ for k, v in pairs(espfunctions) do
     esplib[k] = v
 end
 
+if options.showSettings then espfunctions.show_settings() end
 return esplib

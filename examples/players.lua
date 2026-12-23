@@ -1,36 +1,4 @@
--- // simple player esp
-getgenv().esplib = {
-    box = {
-        enabled = true,
-        type = "normal", -- normal, corner
-        padding = 1.15,
-        fill = Color3.new(1,1,1),
-        outline = Color3.new(0,0,0),
-    },
-    healthbar = {
-        enabled = true,
-        fill = Color3.new(0,1,0),
-        outline = Color3.new(0,0,0),
-    },
-    name = {
-        enabled = true,
-        fill = Color3.new(1,1,1),
-        size = 13,
-    },
-    distance = {
-        enabled = true,
-        fill = Color3.new(1,1,1),
-        size = 13,
-    },
-    tracer = {
-        enabled = true,
-        fill = Color3.new(1,1,1),
-        outline = Color3.new(0,0,0),
-        from = "mouse", -- mouse, head, top, bottom, center
-    },
-}
-
-local esplib = loadstring(game:HttpGet('https://raw.githubusercontent.com/tulontop/esp-lib.lua/refs/heads/main/source.lua'))()
+local esplib = loadstring(game:HttpGet('https://raw.githubusercontent.com/eduardonash/esp-lib.lua/refs/heads/fix/overlay-alignment/source.lua'))({ isolated = true, excludeAccessories = true, showSettings = true })
 
 for _, plr in ipairs(game.Players:GetPlayers()) do
     if plr ~= game.Players.LocalPlayer then
