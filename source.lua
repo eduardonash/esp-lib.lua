@@ -597,7 +597,7 @@ function espfunctions.show_settings()
     )))()
     local view = workspace.CurrentCamera.ViewportSize
     local side=math.clamp(math.min(view.X-32,view.Y-90),350,650)
-    window = ui:window({name="Atlanta  |  Visuals", size=UDim2.fromOffset(side,side)})
+    window = ui:window({name="Atlanta  |  Visuals", size=UDim2.fromOffset(side,math.clamp(view.Y-110,350,700))})
     task.defer(function()
         if not window then return end
         local root=window.root
@@ -674,6 +674,7 @@ function espfunctions.show_settings()
     local firstTab=window:tab({name="Players"})
     local client=window:tab({name="Settings"})
     local general=firstTab:column():section({name="Player ESP"})
+    local appearance=firstTab:column():section({name="Overlay Style"})
     local menu=client:column():section({name="Interface"})
     local function playerPage(name,profile)
         local section=general
@@ -733,13 +734,6 @@ function espfunctions.show_settings()
         toggle("skeleton","Skeleton")
         toggle("visibleOnly","Visible Only")
         toggle("team","Team Check")
-        section:label({name="Overlay Style"})
-        slide("thickness","Box Thickness",1,5)
-        slide("scale","Text Scale (%)",75,200)
-        slide("alpha","Overlay Opacity (%)",0,100)
-        syncToggle(section,"overlay_sync")
-        swatch(section:label({name="Box Outline"}),"outline","Box Outline",profile.box,"outline")
-        slide("shade","Box Fill (%)",0,100)
         toggle("dynamic","Color by Health")
         toggle("display","Use Display Name")
         swatch(toggle("state","Movement Flags"),"flagColor","Flag Color")
@@ -751,6 +745,22 @@ function espfunctions.show_settings()
         slide("range","Max Distance (0 = Unlimited)",0,5000)
         toggle("dead","Show Eliminated Players")
         choice("units","Distance Units",{"Meters","Studs"})
+        section:label({name="ESP Presets"})
+        section:button_holder({})
+        for _,label in ipairs({"Ice","Rose","Neon"}) do
+            section:button({name=label,callback=function()
+                setSync(false)
+                preset(g.controls,label)
+            end})
+        end
+
+        section=appearance
+        slide("thickness","Box Thickness",1,5)
+        slide("scale","Text Scale (%)",75,200)
+        slide("alpha","Overlay Opacity (%)",0,100)
+        syncToggle(section,"overlay_sync")
+        swatch(section:label({name="Box Outline"}),"outline","Box Outline",profile.box,"outline")
+        slide("shade","Box Fill (%)",0,100)
         choice("font","Font",{"Pixel","UI","System","Monospace"})
         toggle("stroke","Text Outline")
         slide("titleSize","Name Size",9,24,profile.name,"size")
@@ -760,14 +770,6 @@ function espfunctions.show_settings()
         slide("leading","Line Spacing (px)",2,12)
         slide("width","Health Bar Width (px)",1,6)
         slide("barGap","Health Bar Spacing (px)",2,12)
-        section:label({name="ESP Presets"})
-        section:button_holder({})
-        for _,label in ipairs({"Ice","Rose","Neon"}) do
-            section:button({name=label,callback=function()
-                setSync(false)
-                preset(g.controls,label)
-            end})
-        end
         if palettes[options.preset] then preset(g.controls,options.preset) end
     end
     if not options.settings and not options.disableCorners then esplib.box.type="corner" end
@@ -784,7 +786,7 @@ function espfunctions.show_settings()
         callback=function(on) perf.enabled=on; watermark.set_visible(on) end})
     section:slider({name="Control Size",flag="overlay_control_size",
         min=12,max=15,interval=1,default=13,callback=function(level) ui:set_ui_size(level) end})
-    local align=general
+    local align=appearance
     align:label({name="Alignment"})
     local controls={}
     local function set(id,v) controls[id].set(v) end
