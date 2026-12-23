@@ -1,33 +1,48 @@
-local esplib = loadstring(game:HttpGet('https://raw.githubusercontent.com/eduardonash/esp-lib.lua/refs/heads/fix/overlay-alignment/source.lua'))({ isolated = true, excludeAccessories = true, showSettings = true })
+local players = game:GetService("Players")
+local env = getgenv()
+if env.Priv9PlayerOverlay then env.Priv9PlayerOverlay.unload() end
 
-for _, plr in ipairs(game.Players:GetPlayers()) do
-    if plr ~= game.Players.LocalPlayer then
-        if plr.Character then
-            esplib.add_box(plr.Character)
-            esplib.add_healthbar(plr.Character)
-            esplib.add_name(plr.Character)
-            esplib.add_distance(plr.Character)
-            esplib.add_tracer(plr.Character)
-        end
+local url = "https://raw.githubusercontent.com/eduardonash/esp-lib.lua/refs/heads/fix/overlay-alignment/source.lua"
+local esp = loadstring(game:HttpGet(url))({
+    isolated = true, excludeAccessories = true, showSettings = true, preset = "Ice",
+})
 
-        plr.CharacterAdded:Connect(function(character)
-            esplib.add_box(character)
-            esplib.add_healthbar(character)
-            esplib.add_name(character)
-            esplib.add_distance(character)
-            esplib.add_tracer(character)
-        end)
-    end
+local connections = {}
+local function attach(character)
+    esp.add_box(character)
+    esp.add_healthbar(character)
+    esp.add_name(character)
+    esp.add_distance(character)
+    esp.add_tracer(character)
 end
 
-game.Players.PlayerAdded:Connect(function(plr)
-    if plr ~= game.Players.LocalPlayer then
-        plr.CharacterAdded:Connect(function(character)
-            esplib.add_box(character)
-            esplib.add_healthbar(character)
-            esplib.add_name(character)
-            esplib.add_distance(character)
-            esplib.add_tracer(character)
-        end)
-    end
-end)
+local function watch(player)
+    if player == players.LocalPlayer or connections[player] then return end
+    connections[player] = {
+        player.CharacterAdded:Connect(attach),
+        player.CharacterRemoving:Connect(esp.remove),
+    }
+    if player.Character then attach(player.Character) end
+end
+
+local function forget(player)
+    if not connections[player] then return end
+    for _, connection in ipairs(connections[player]) do connection:Disconnect() end
+    connections[player] = nil
+    if player.Character then esp.remove(player.Character) end
+end
+
+local joined = players.PlayerAdded:Connect(watch)
+local left = players.PlayerRemoving:Connect(forget)
+for _, player in ipairs(players:GetPlayers()) do watch(player) end
+
+local unload = esp.unload
+function esp.unload()
+    joined:Disconnect()
+    left:Disconnect()
+    for player in pairs(connections) do forget(player) end
+    unload()
+    if env.Priv9PlayerOverlay == esp then env.Priv9PlayerOverlay = nil end
+end
+env.Priv9PlayerOverlay = esp
+return esp
