@@ -350,14 +350,15 @@ local function mountPreview()
     local view = workspace.CurrentCamera.ViewportSize
     local size = vec(math.min(320,view.X-16),math.min(390,view.Y-80))
     local root = window.root
-    local total = root.AbsoluteSize.X + size.X + 10
+    local panelWidth = round(size.X*13/12)
+    local total = root.AbsoluteSize.X + panelWidth + 10
     local left = math.max(8, round((view.X-total)/2))
     local top = math.max(4, root.AbsolutePosition.Y)
     if total <= view.X-16 then root.Position = UDim2.fromOffset(left, top) end
     local preview = {enabled=true, rotate=true, animate=true}
     local panel = ui:panel({
         name="ESP Preview", size=UDim2.fromOffset(size.X,size.Y),
-        position=UDim2.fromOffset(math.min(left+root.AbsoluteSize.X+10,view.X-size.X-8),top),
+        position=UDim2.fromOffset(math.min(left+root.AbsoluteSize.X+10,view.X-panelWidth-8),top),
         hide=function() set("preview",false) end,
     }).items
     panel.sgui.Name = "AtlantaESPPreview"
@@ -538,7 +539,7 @@ local previewPanel
 function espfunctions.show_settings()
     if window then window.set_menu_visibility(true); return window end
     ui = options.atlanta or assert(loadstring(game:HttpGet(
-        "https://raw.githubusercontent.com/eduardonash/esp-lib.lua/dcd6cdf8fa1bf504fde9bfc1fe7cdae3d0d4cea1/atlanta-ui.lua"
+        "https://raw.githubusercontent.com/eduardonash/esp-lib.lua/40a4cba1a2bafcea1514a98ff815d75565cc5dce/atlanta-ui.lua"
     )))()
     local view = workspace.CurrentCamera.ViewportSize
     local width = math.clamp(view.X-32, 440, 604)
@@ -636,6 +637,11 @@ function espfunctions.show_settings()
     toggle(themes,"preview","ESP Preview",previewPanel,"enabled")
     toggle(themes,"rotate","Rotate Avatar",previewPanel,"rotate")
     toggle(themes,"animate","Animate Health",previewPanel,"animate")
+
+    if ui.set_ui_size then
+        controls.controlSize = themes:slider({name="Control Size",flag="overlay_control_size",
+            min=12,max=15,interval=1,default=13,callback=function(level) ui:set_ui_size(level) end})
+    end
 
     local light = feature(section(right,"Character"),"highlight","Highlight")
     color(light,"tint","Fill Color")
