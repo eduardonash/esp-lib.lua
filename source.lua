@@ -593,17 +593,19 @@ local previewPanel, iconLayer
 function espfunctions.show_settings()
     if window then window.set_menu_visibility(true); return window end
     ui = options.atlanta or assert(loadstring(game:HttpGet(
-        "https://raw.githubusercontent.com/eduardonash/esp-lib.lua/c2613c1d5454875c6cf5f7340faee822b51db826/atlanta-ui.lua"
+        "https://raw.githubusercontent.com/eduardonash/esp-lib.lua/85e0885b02d6c69d282260e04f9fc8dd82323943/atlanta-ui.lua"
     )))()
     local view = workspace.CurrentCamera.ViewportSize
     local side=math.clamp(math.min(view.X-32,view.Y-90),350,650)
-    window = ui:window({name="Atlanta  |  Visuals", size=UDim2.fromOffset(side,math.clamp(view.Y-110,350,700))})
-    task.defer(function()
+    window = ui:window({name="Atlanta  |  Visuals", size=UDim2.fromOffset(side,math.clamp(view.Y-110,350,550))})
+    window.root:SetAttribute("FreeDrag",true)
+    local function centerMenu()
         if not window then return end
         local root=window.root
         local delta=(workspace.CurrentCamera.ViewportSize-root.AbsoluteSize)/2-root.AbsolutePosition
         root.Position+=UDim2.fromOffset(round(delta.X),round(delta.Y))
-    end)
+    end
+    task.defer(centerMenu)
     if options.preview then previewPanel=mountPreview() end
     local watermark = ui:watermark({default="Player ESP"})
     local perf = {enabled=false}
@@ -737,14 +739,22 @@ function espfunctions.show_settings()
         toggle("dynamic","Color by Health")
         toggle("display","Use Display Name")
         swatch(toggle("state","Movement Flags"),"flagColor","Flag Color")
+        slide("range","Max Distance (0 = Unlimited)",0,5000)
+        toggle("dead","Show Eliminated Players")
+        choice("units","Distance Units",{"Meters","Studs"})
+        section=appearance
+        slide("thickness","Box Thickness",1,5)
+        slide("scale","Text Scale (%)",75,200)
+        slide("alpha","Overlay Opacity (%)",0,100)
+        syncToggle(section,"overlay_sync")
+        swatch(section:label({name="Box Outline"}),"outline","Box Outline",profile.box,"outline")
+        slide("shade","Box Fill (%)",0,100)
+        choice("font","Font",{"Pixel","UI","System","Monospace"})
         swatch(toggle("lines","Tracers",profile.tracer,"enabled"),"traceColor","Tracer Color",profile.tracer,"fill")
         choice("from","Tracer Origin",{"mouse","top","center","bottom","head"},profile.tracer,"from")
         swatch(toggle("highlight","Chams"),"tint","Chams Fill")
         swatch(toggle("rim","Chams Outline"),"accent","Chams Outline Color")
         slide("opacity","Chams Opacity (%)",0,100)
-        slide("range","Max Distance (0 = Unlimited)",0,5000)
-        toggle("dead","Show Eliminated Players")
-        choice("units","Distance Units",{"Meters","Studs"})
         section:label({name="ESP Presets"})
         section:button_holder({})
         for _,label in ipairs({"Ice","Rose","Neon"}) do
@@ -754,22 +764,6 @@ function espfunctions.show_settings()
             end})
         end
 
-        section=appearance
-        slide("thickness","Box Thickness",1,5)
-        slide("scale","Text Scale (%)",75,200)
-        slide("alpha","Overlay Opacity (%)",0,100)
-        syncToggle(section,"overlay_sync")
-        swatch(section:label({name="Box Outline"}),"outline","Box Outline",profile.box,"outline")
-        slide("shade","Box Fill (%)",0,100)
-        choice("font","Font",{"Pixel","UI","System","Monospace"})
-        toggle("stroke","Text Outline")
-        slide("titleSize","Name Size",9,24,profile.name,"size")
-        slide("footerSize","Distance and Tool Size",9,24,profile.distance,"size")
-        slide("flagSize","Flag Size",9,20)
-        slide("gap","Box Padding (px)",3,16)
-        slide("leading","Line Spacing (px)",2,12)
-        slide("width","Health Bar Width (px)",1,6)
-        slide("barGap","Health Bar Spacing (px)",2,12)
         if palettes[options.preset] then preset(g.controls,options.preset) end
     end
     if not options.settings and not options.disableCorners then esplib.box.type="corner" end
@@ -786,25 +780,6 @@ function espfunctions.show_settings()
         callback=function(on) perf.enabled=on; watermark.set_visible(on) end})
     section:slider({name="Control Size",flag="overlay_control_size",
         min=12,max=15,interval=1,default=13,callback=function(level) ui:set_ui_size(level) end})
-    local align=appearance
-    align:label({name="Alignment"})
-    local controls={}
-    local function set(id,v) controls[id].set(v) end
-    controls.padding = align:slider({name="Box Scale",flag="overlay_padding",min=100,max=160,
-        default=round((esplib.box.padding or 1)*100),suffix="%",
-        callback=function(n) esplib.box.padding = n/100; teammates.box.padding = n/100 end})
-    for _, axis in ipairs({"X","Y"}) do
-        controls[axis] = align:slider({name=axis.." Offset",flag="overlay_"..axis,min=-100,max=100,
-            default=esplib.offset[axis],suffix="px",callback=function(n)
-                local old = esplib.offset
-                esplib.offset = axis=="X" and vec(n,old.Y) or vec(old.X,n)
-                teammates.offset = esplib.offset
-            end})
-    end
-    align:button_holder({})
-    align:button({name="Reset Position and Scale",callback=function()
-        set("X",0); set("Y",0); set("padding",104)
-    end})
     section:button_holder({})
     section:button({name="Hide Menu (Right Shift)",callback=function() window.set_menu_visibility(false) end})
     if not ui:apply_preset(options.theme or "Atlanta") then ui:apply_preset("Atlanta") end
@@ -815,7 +790,12 @@ function espfunctions.show_settings()
     window.set_sync = setSync
     keyConnection = user_input_service.InputBegan:Connect(function(input, consumed)
         if not consumed and input.KeyCode == Enum.KeyCode.RightShift then
-            window.set_menu_visibility(not window.opened)
+            if user_input_service:IsKeyDown(Enum.KeyCode.LeftControl) or user_input_service:IsKeyDown(Enum.KeyCode.RightControl) then
+                window.set_menu_visibility(true)
+                task.defer(centerMenu)
+            else
+                window.set_menu_visibility(not window.opened)
+            end
         end
     end)
     firstTab.open_tab()
