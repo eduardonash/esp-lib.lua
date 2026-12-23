@@ -62,7 +62,8 @@ local signs = {
     Vector3.new(1,-1,-1), Vector3.new(1,-1,1),
     Vector3.new(1,1,-1), Vector3.new(1,1,1)
 }
-local function get_bounding_box(instance)
+local function get_bounding_box(instance, profile)
+    local esplib = profile or esplib
     local parts, root
     if instance:IsA("BasePart") then
         parts, root = { instance }, instance
@@ -120,6 +121,12 @@ local style = {
 }
 esplib.style = style
 esplib.offset = esplib.offset or Vector2.zero
+local teammates = {style=table.clone(style), offset=esplib.offset}
+for _,key in ipairs({"box","healthbar","name","distance","tracer"}) do
+    teammates[key] = table.clone(esplib[key])
+end
+esplib.teammates = teammates
+local previewProfile = esplib
 local fonts = {System = 0, UI = 1, Pixel = 2, Monospace = 3}
 local palettes = {
     Ice = {rgb(151,194,255), rgb(104,155,246), white, white, white},
@@ -162,6 +169,7 @@ local function line(data, key, a, b, color, width, z)
 end
 
 local function label(data, key, value, color, size, x, y, above, left)
+    local style = data.profile.style
     local t = draw(data, key, "Text", color, 6)
     t.Font, t.Size, t.Text = fonts[style.font], size, value
     t.Center, t.Outline, t.OutlineColor = not left, style.stroke, black
@@ -181,6 +189,7 @@ local function label(data, key, value, color, size, x, y, above, left)
 end
 
 local function box(data, a, b)
+    local esplib,style = data.profile,data.profile.style
     local cfg, size = esplib.box, b - a
     if style.shade > 0 then
         rect(data, "shade", a, size, cfg.fill, 1, true, 1, style.shade/100)
@@ -203,7 +212,7 @@ local function box(data, a, b)
     end
 end
 
-local function origin()
+local function origin(esplib)
     local view, from = camera.ViewportSize, esplib.tracer.from
     if from == "mouse" then return user_input_service:GetMouseLocation() end
     if from == "head" then
@@ -218,6 +227,7 @@ local function origin()
 end
 
 local function drawOverlay(instance,data,player,humanoid,root,studs,low,high)
+    local esplib,style = data.profile,data.profile.style
     local a, b = vec(round(low.X), round(low.Y)), vec(round(high.X), round(high.Y))
     if b.X <= a.X or b.Y <= a.Y then return end
     local x = round((a.X+b.X)/2)
@@ -272,17 +282,21 @@ local function drawOverlay(instance,data,player,humanoid,root,studs,low,high)
     end
     local tracer = esplib.tracer
     if data.tracer and tracer.enabled then
-        local start, target = data.origin or origin(), (a+b)/2
+        local start, target = data.origin or origin(esplib), (a+b)/2
         line(data,"lineBack",start,target,tracer.outline,3,1)
         line(data,"line",start,target,tracer.fill,1,2)
     end
 end
 
 local function render(instance, data)
-    if not style.enabled or not camera then return end
+    if not camera then return end
     local model = instance:IsA("Model")
     local player = model and players:GetPlayerFromCharacter(instance)
-    if style.team and player and player.Team and player.Team == players.LocalPlayer.Team then return end
+    local ally = player and not player.Neutral and not players.LocalPlayer.Neutral
+        and player.Team and player.Team == players.LocalPlayer.Team
+    data.profile = ally and teammates or esplib
+    local style = data.profile.style
+    if not style.enabled then return end
     local humanoid = model and instance:FindFirstChildOfClass("Humanoid")
     if humanoid and humanoid.Health <= 0 and not style.dead then return end
     local root = instance
@@ -292,7 +306,7 @@ local function render(instance, data)
     if not root then return end
     local studs = (camera.CFrame.Position - root.Position).Magnitude
     if style.range > 0 and studs > style.range then return end
-    local low, high, visible = get_bounding_box(instance)
+    local low, high, visible = get_bounding_box(instance, data.profile)
     if not visible then return end
     drawOverlay(instance,data,player,humanoid,root,studs,low,high)
 end
@@ -321,14 +335,8 @@ function espfunctions.update(currentCamera)
         end
     end
 end
-local controls = {}
-local function set(id, value)
-    local control = controls[id]
-    if type(value) == "boolean" then control.enabled = value end
-    control.set(value)
-end
-
-local function preset(name)
+local function preset(controls,name)
+    local function set(id,value) controls[id].set(value) end
     local colors = palettes[name]
     for i, id in ipairs({"edge","tint","title","rangeColor","toolColor"}) do
         set(id, colors[i])
@@ -347,22 +355,18 @@ end
 -- Atlanta's rotating character preview, using the live overlay renderer.
 -- The scene is local to the menu. No preview parts enter Workspace.
 local function mountPreview()
-    local view = workspace.CurrentCamera.ViewportSize
-    local size = vec(math.min(320,view.X-16),math.min(390,view.Y-80))
-    local root = window.root
-    local panelWidth = round(size.X*13/12)
-    local total = root.AbsoluteSize.X + panelWidth + 10
-    local left = math.max(8, round((view.X-total)/2))
-    local top = math.max(4, root.AbsolutePosition.Y)
-    if total <= view.X-16 then root.Position = UDim2.fromOffset(left, top) end
     local preview = {enabled=true, rotate=true, animate=true}
-    local panel = ui:panel({
-        name="ESP Preview", size=UDim2.fromOffset(size.X,size.Y),
-        position=UDim2.fromOffset(math.min(left+root.AbsoluteSize.X+10,view.X-panelWidth-8),top),
-        hide=function() set("preview",false) end,
-    }).items
-    panel.sgui.Name = "AtlantaESPPreview"
-    local scene = panel.holder
+    local scene = ui:create("Frame",{
+        Parent=window.content, Name="ESP Preview", BackgroundTransparency=1,
+        Position=UDim2.new(0.49,5,0,0), Size=UDim2.new(0.51,-5,1,0),
+    })
+    local function layout(show)
+        scene.Visible = show
+        local w, pad = show and 0.49 or 1, show and -4 or 0
+        window.tab_holder.Size = UDim2.new(w,pad,0,22)
+        window.section_holder.Size = UDim2.new(w,pad,1,-22)
+    end
+    layout(true)
     scene.ClipsDescendants = true
     local cam = Instance.new("Camera")
     cam.FieldOfView = 32
@@ -441,6 +445,8 @@ local function mountPreview()
 
     ui:connection(player.CharacterAppearanceLoaded,function() source=nil end)
     local function update(dt)
+        data.profile = previewProfile
+        local esplib,style = data.profile,data.profile.style
         local char = player.Character
         if not char then return end
         if char ~= source and os.clock() >= retry then
@@ -519,14 +525,14 @@ local function mountPreview()
 
     ui:connection(run_service.RenderStepped,function(dt)
         data.frame += 1
-        if window.opened and preview.enabled and panel.sgui.Enabled then update(dt) end
+        if window.opened and preview.enabled and window.panel.Enabled then update(dt) end
         for _,entry in pairs(data.objects) do
             if entry.frame ~= data.frame then entry.object.Visible=false end
         end
     end)
     function preview.show(value)
         preview.enabled = value
-        panel.sgui.Enabled = value and window.opened
+        layout(value)
     end
     function preview.dispose()
         for _,entry in pairs(data.objects) do entry.object:Remove() end
@@ -539,12 +545,12 @@ local previewPanel
 function espfunctions.show_settings()
     if window then window.set_menu_visibility(true); return window end
     ui = options.atlanta or assert(loadstring(game:HttpGet(
-        "https://raw.githubusercontent.com/eduardonash/esp-lib.lua/f8c90412ad31c0ba625c28891597b9f43164051a/atlanta-ui.lua"
+        "https://raw.githubusercontent.com/eduardonash/esp-lib.lua/c2613c1d5454875c6cf5f7340faee822b51db826/atlanta-ui.lua"
     )))()
     local view = workspace.CurrentCamera.ViewportSize
-    local width = math.clamp(view.X-32, 440, 604)
-    local height = math.clamp(view.Y-112, 330, 442)
-    window = ui:window({name = "Player ESP   |   Right Shift", size = UDim2.fromOffset(width,height)})
+    local width = math.clamp(math.floor((view.X-32)*0.8), 460, 860)
+    local height = math.clamp(math.floor((view.Y-96)*0.8), 330, 520)
+    window = ui:window({name = "Visuals   |   Right Shift", size = UDim2.fromOffset(width,height)})
     previewPanel = mountPreview()
     local watermark = ui:watermark({default="Player ESP"})
     local perf = {enabled=false}
@@ -561,166 +567,190 @@ function espfunctions.show_settings()
             frames, start = 0, os.clock()
         end
     end)
-    local firstTab
-    local function columns(title)
-        local tab = window:tab({name = title})
-        firstTab = firstTab or tab
-        return tab:column(), tab:column()
-    end
-    local function section(col, title) return col:section({name = title}) end
-    -- Atlanta color pickers attach to a label. Fold each row with its parent.
-    local rows = {}
-    local function refresh()
-        for _, row in ipairs(rows) do
-            local visible = true
-            local parent = row.parent
-            while parent do
-                if not parent.object[parent.key] then visible = false; break end
-                parent = parent.parent
+    local synced, updating = false,false
+    local groups, syncButtons = {},{}
+    local function syncColors(colors)
+        if not synced or updating then return end
+        updating = true
+        local accent = colors.accent
+        local edge = accent:Lerp(white,0.18)
+        local light = accent:Lerp(white,0.42)
+        local values = {
+            edge=edge, outline=colors.outline, hpColor=light, dynamic=false,
+            tint=accent:Lerp(white,0.32), accent=accent:Lerp(white,0.78),
+            title=accent:Lerp(white,0.65), rangeColor=colors.text, toolColor=colors.text,
+            flagColor=light, traceColor=edge,
+        }
+        for _,g in ipairs(groups) do
+            for id,value in pairs(values) do
+                local item = g.colors[id]
+                if g.saved[id] == nil then
+                    g.saved[id] = item.object[item.key]
+                    local rainbow = g.prefix..id.."_RAINBOW_FLAG"
+                    if ui.flags[rainbow] then
+                        g.rainbows[rainbow] = true
+                        ui.config_flags[rainbow](false)
+                    end
+                end
+                if item.object[item.key] ~= value then g.controls[id].set(value) end
             end
-            row.control.set_element_visible(visible)
         end
+        updating = false
     end
-    local function bind(group, kind, id, title, obj, key, args)
-        local p = args or {}
-        p.name, p.flag = title, "overlay_"..id
-        p.default, p.enabled, p.color = obj[key], obj[key], obj[key]
-        p.callback = function(value)
-            obj[key] = value
-            if id == "preview" then previewPanel.show(value) end
-            if id == "watermark" then watermark.set_visible(value) end
-            if kind == "toggle" then refresh() end
+    local function setSync(on)
+        if updating or synced==on then return end
+        synced=on
+        updating=true
+        for _,button in ipairs(syncButtons) do button.set(on) end
+        if not on then
+            for _,g in ipairs(groups) do
+                for id,value in pairs(g.saved) do g.controls[id].set(value) end
+                for flag in pairs(g.rainbows) do ui.config_flags[flag](true) end
+                table.clear(g.rainbows)
+                table.clear(g.saved)
+            end
         end
-        local host = group.sectionHost or group
-        local row
-        if kind == "colorpicker" then
-            row = host:label({name=title})
-            controls[id] = row:colorpicker(p)
-        else
-            row = host[kind](host, p)
-            controls[id] = row
+        updating=false
+        if on then syncColors(ui:theme_colors()) end
+    end
+    local function syncToggle(section,flag)
+        local button=section:toggle({name="Sync ESP Colors with Theme",flag=flag,callback=setSync})
+        table.insert(syncButtons,button)
+    end
+
+    local firstTab
+    local function playerPage(name,profile)
+        local tab=window:tab({name=name,onOpen=function() previewProfile=profile end})
+        firstTab=firstTab or tab
+        local section=tab:column():section({name="Player ESP"})
+        local g={controls={},colors={},saved={}}
+        table.insert(groups,g)
+        local flags="esp_"..name.."_"
+        g.prefix,g.rainbows=flags,{}
+        local style=profile.style
+        local function bind(host,kind,id,label,object,key,args)
+            object,key=object or style,key or id
+            local p=args or {}
+            p.name,p.flag=label,flags..id
+            p.default,p.enabled=object[key],object[key]
+            if kind=="colorpicker" then p.color=object[key] end
+            if kind=="colorpicker" or id=="dynamic" then
+                g.colors[id]={object=object,key=key}
+            end
+            p.callback=function(value)
+                if synced and not updating and g.colors[id] then
+                    setSync(false)
+                    -- Restoring the previous colors also updates this picker.
+                    -- Reapply the user's edit to keep the chip and value in sync.
+                    g.controls[id].set(value)
+                    return
+                end
+                object[key]=value
+            end
+            local control=host[kind](host,p)
+            g.controls[id]=control
+            return control
         end
-        if group.sectionHost then
-            table.insert(rows,{parent=group,control=row})
+        local function toggle(id,label,obj,key) return bind(section,"toggle",id,label,obj,key) end
+        local function swatch(row,id,label,obj,key)
+            bind(row,"colorpicker",id,label,obj,key)
         end
+        local function slide(id,label,min,max,obj,key)
+            bind(section,"slider",id,label,obj,key,{min=min,max=max,interval=1})
+        end
+        local function choice(id,label,items,obj,key)
+            bind(section,"dropdown",id,label,obj,key,{items=items})
+        end
+        toggle("enabled","Enabled")
+        syncToggle(section,flags.."sync")
+        local boxes=toggle("boxes","Box",profile.box,"enabled")
+        swatch(boxes,"edge","Box Color",profile.box,"fill")
+        swatch(boxes,"outline","Box Outline",profile.box,"outline")
+        if not options.disableCorners then
+            choice("type","Box Type",{"normal","corner"},profile.box,"type")
+        end
+        slide("shade","Box Fill (%)",0,100)
+        swatch(toggle("health","Health Bar",profile.healthbar,"enabled"),"hpColor","Health Color",profile.healthbar,"fill")
+        toggle("dynamic","Color by Health")
+        swatch(toggle("names","Name",profile.name,"enabled"),"title","Name Color",profile.name,"fill")
+        toggle("display","Use Display Name")
+        swatch(toggle("weapon","Tool"),"toolColor","Tool Color",style,"weaponColor")
+        swatch(toggle("distance","Distance",profile.distance,"enabled"),"rangeColor","Distance Color",profile.distance,"fill")
+        swatch(toggle("state","Movement Flags"),"flagColor","Flag Color")
+        swatch(toggle("lines","Tracers",profile.tracer,"enabled"),"traceColor","Tracer Color",profile.tracer,"fill")
+        choice("from","Tracer Origin",{"mouse","top","center","bottom","head"},profile.tracer,"from")
+        swatch(toggle("highlight","Chams"),"tint","Chams Fill")
+        swatch(toggle("rim","Chams Outline"),"accent","Chams Outline Color")
+        slide("opacity","Chams Opacity (%)",0,100)
+        slide("range","Max Distance (0 = Unlimited)",0,5000)
+        toggle("dead","Show Eliminated Players")
+        choice("units","Distance Units",{"Meters","Studs"})
+        choice("font","Font",{"Pixel","UI","System","Monospace"})
+        toggle("stroke","Text Outline")
+        slide("titleSize","Name Size",9,24,profile.name,"size")
+        slide("footerSize","Distance and Tool Size",9,24,profile.distance,"size")
+        slide("flagSize","Flag Size",9,20)
+        slide("gap","Box Padding (px)",3,16)
+        slide("leading","Line Spacing (px)",2,12)
+        slide("width","Health Bar Width (px)",1,6)
+        slide("barGap","Health Bar Spacing (px)",2,12)
+        section:label({name="ESP Presets"})
+        section:button_holder({})
+        for _,label in ipairs({"Ice","Rose","Neon"}) do
+            section:button({name=label,callback=function()
+                setSync(false)
+                preset(g.controls,label)
+            end})
+        end
+        if palettes[options.preset] then preset(g.controls,options.preset) end
     end
-    local function toggle(group,id,title,obj,key)
-        bind(group,"toggle",id,title,obj or style,key or id)
-    end
-    local function color(group,id,title,obj,key)
-        bind(group,"colorpicker",id,title,obj or style,key or id)
-    end
-    local function slider(group,id,title,min,max,obj,key)
-        bind(group,"slider",id,title,obj or style,key or id,{min=min,max=max,interval=1})
-    end
-    local function choice(group,id,title,items,obj,key)
-        bind(group,"dropdown",id,title,obj or style,key or id,{items=items})
-    end
-    local function feature(group,id,title,obj,key)
-        toggle(group,id,title,obj,key)
-        return {sectionHost=group.sectionHost or group, parent=group.sectionHost and group,
-            object=obj or style, key=key or id}
-    end
-
-    local left, right = columns("Players")
-    local general = section(left,"Player ESP")
-    toggle(general,"enabled","Enable ESP")
-    toggle(general,"team","Team Check")
-    toggle(general,"dead","Show Dead Players")
-    slider(general,"range","Max Studs (0 = All)",0,5000)
-    local themes = section(left,"Style Presets")
-    themes:button_holder({})
-    for _, name in ipairs({"Ice","Rose","Neon"}) do
-        themes:button({name=name, callback=function() preset(name) end})
-    end
-
-    toggle(themes,"preview","ESP Preview",previewPanel,"enabled")
-    toggle(themes,"rotate","Rotate Avatar",previewPanel,"rotate")
-    toggle(themes,"animate","Animate Health",previewPanel,"animate")
-
-    if ui.set_ui_size then
-        controls.controlSize = themes:slider({name="Control Size",flag="overlay_control_size",
-            min=12,max=15,interval=1,default=13,callback=function(level) ui:set_ui_size(level) end})
-    end
-
-    local light = feature(section(right,"Character"),"highlight","Highlight")
-    color(light,"tint","Fill Color")
-    slider(light,"opacity","Fill Opacity (%)",0,100)
-    local rim = feature(light,"rim","Outline")
-    color(rim,"accent","Outline Color")
-    local traces = feature(section(right,"Tracers"),"lines","Show Tracers",esplib.tracer,"enabled")
-    choice(traces,"from","Origin",{"mouse","top","center","bottom","head"},esplib.tracer,"from")
-    color(traces,"traceColor","Tracer Color",esplib.tracer,"fill")
-    local menu = general
-    toggle(menu,"watermark","Show FPS and Ping",perf,"enabled")
-    menu:button_holder({})
-    menu:button({name="Hide Menu (Right Shift)",callback=function() window.set_menu_visibility(false) end})
-
-    left, right = columns("Boxes & Health")
-    local frame = feature(section(left,"Box ESP"),"boxes","Show Boxes",esplib.box,"enabled")
-    if not options.disableCorners then
-        choice(frame,"type","Box Type",{"normal","corner"},esplib.box,"type")
-    end
-    color(frame,"edge","Box Color",esplib.box,"fill")
-    color(frame,"outline","Outline Color",esplib.box,"outline")
-    slider(frame,"shade","Fill Opacity (%)",0,100)
-    local hp = feature(section(right,"Health Bar"),"health","Show Health Bar",esplib.healthbar,"enabled")
-    toggle(hp,"dynamic","Color by Health")
-    color(hp,"hpColor","Fixed Color",esplib.healthbar,"fill")
-    slider(hp,"width","Bar Width (px)",1,6)
-    slider(hp,"barGap","Bar Spacing (px)",2,12)
-    local align = section(left,"Position and Scale")
+    playerPage("Enemies",esplib)
+    playerPage("Teammates",teammates)
+    local client=window:tab({name="Client"})
+    local section=client:column():section({name="Menu Theme"})
+    ui:theme_chart(section)
+    syncToggle(section,"overlay_sync")
+    ui.on_theme_changed=syncColors
+    section:button_holder({})
+    section:button({name="Restore Atlanta",callback=function() ui:apply_preset("Atlanta") end})
+    section:toggle({name="ESP Preview",flag="overlay_preview",default=true,enabled=true,callback=previewPanel.show})
+    section:toggle({name="Rotate Avatar",flag="overlay_rotate",default=true,enabled=true,
+        callback=function(on) previewPanel.rotate=on end})
+    section:toggle({name="Animate Health",flag="overlay_animate",default=true,enabled=true,
+        callback=function(on) previewPanel.animate=on end})
+    section:toggle({name="Show FPS and Ping",flag="overlay_watermark",
+        callback=function(on) perf.enabled=on; watermark.set_visible(on) end})
+    section:slider({name="Control Size",flag="overlay_control_size",
+        min=12,max=15,interval=1,default=13,callback=function(level) ui:set_ui_size(level) end})
+    local align=section
+    local controls={}
+    local function set(id,v) controls[id].set(v) end
     controls.padding = align:slider({name="Box Scale",flag="overlay_padding",min=100,max=160,
         default=round((esplib.box.padding or 1)*100),suffix="%",
-        callback=function(n) esplib.box.padding = n/100 end})
+        callback=function(n) esplib.box.padding = n/100; teammates.box.padding = n/100 end})
     for _, axis in ipairs({"X","Y"}) do
         controls[axis] = align:slider({name=axis.." Offset",flag="overlay_"..axis,min=-100,max=100,
             default=esplib.offset[axis],suffix="px",callback=function(n)
                 local old = esplib.offset
                 esplib.offset = axis=="X" and vec(n,old.Y) or vec(old.X,n)
+                teammates.offset = esplib.offset
             end})
     end
     align:button_holder({})
     align:button({name="Reset Position and Scale",callback=function()
         set("X",0); set("Y",0); set("padding",104)
     end})
-    left, right = columns("Text")
-    local text = section(left,"Font and Spacing")
-    choice(text,"font","Font",{"Pixel","UI","System","Monospace"})
-    toggle(text,"stroke","Text Outline")
-    slider(text,"gap","Box Padding (px)",3,16)
-    slider(text,"leading","Line Spacing (px)",2,12)
-    local title = feature(section(left,"Name Tags"),"names","Show Names",esplib.name,"enabled")
-    toggle(title,"display","Use Display Name")
-    color(title,"title","Name Color",esplib.name,"fill")
-    slider(title,"titleSize","Name Size",9,24,esplib.name,"size")
-    local footer = section(right,"Distance and Tool")
-    local distance = feature(footer,"distance","Show Distance",esplib.distance,"enabled")
-    choice(distance,"units","Units",{"Meters","Studs"})
-    color(distance,"rangeColor","Distance Color",esplib.distance,"fill")
-    local tool = feature(footer,"weapon","Show Equipped Tool")
-    color(tool,"toolColor","Tool Color",style,"weaponColor")
-    slider(footer,"footerSize","Text Size",9,24,esplib.distance,"size")
-    local flag = feature(section(right,"Movement"),"state","Show Movement State")
-    color(flag,"flagColor","State Color")
-    slider(flag,"flagSize","State Size",9,20)
-    -- UI themes and the three ESP rendering presets use independent state.
-    if ui.theme_chart then
-        local styleTab = window:tab({name="Style"})
-        local themeSection = section(styleTab:column(), "Menu Theme")
-        ui:theme_chart(themeSection)
-        themeSection:button_holder({})
-        themeSection:button({name="Restore Atlanta", callback=function() ui:apply_preset("Atlanta") end})
-        if not ui:apply_preset(options.theme or "Atlanta") then ui:apply_preset("Atlanta") end
-        window.open_style = styleTab.open_tab
-    end
+    section:button_holder({})
+    section:button({name="Hide Menu (Right Shift)",callback=function() window.set_menu_visibility(false) end})
+    if not ui:apply_preset(options.theme or "Atlanta") then ui:apply_preset("Atlanta") end
+    setSync(options.syncTheme == true)
+    window.open_style = client.open_tab
+    window.set_sync = setSync
     keyConnection = user_input_service.InputBegan:Connect(function(input, consumed)
         if not consumed and input.KeyCode == Enum.KeyCode.RightShift then
             window.set_menu_visibility(not window.opened)
         end
     end)
-    if options.preset and palettes[options.preset] then preset(options.preset) end
-    refresh()
     firstTab.open_tab()
     return window
 end
