@@ -1,8 +1,9 @@
 local players = game:GetService("Players")
 local env = getgenv()
 if env.Priv9PlayerOverlay then env.Priv9PlayerOverlay.unload() end
+if env.AtlantaPlayerOverlay then env.AtlantaPlayerOverlay.unload() end
 
-local url = "https://raw.githubusercontent.com/eduardonash/esp-lib.lua/refs/heads/fix/overlay-alignment/source.lua"
+local url = "https://raw.githubusercontent.com/eduardonash/esp-lib.lua/c509a180d9520d8d6aed1d1436741a4bae1bd4ab/source.lua"
 local esp = loadstring(game:HttpGet(url))({
     isolated = true, excludeAccessories = true, showSettings = true, preset = "Ice",
 })
@@ -42,7 +43,7 @@ function esp.unload()
     left:Disconnect()
     for player in pairs(connections) do forget(player) end
     unload()
-    if env.Priv9PlayerOverlay == esp then env.Priv9PlayerOverlay = nil end
+    if env.AtlantaPlayerOverlay == esp then env.AtlantaPlayerOverlay = nil end
 end
-env.Priv9PlayerOverlay = esp
+env.AtlantaPlayerOverlay = esp
 return esp
