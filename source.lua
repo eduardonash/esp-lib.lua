@@ -338,7 +338,6 @@ local function render(instance, data)
     local player = model and players:GetPlayerFromCharacter(instance)
     local ally = player and not player.Neutral and not players.LocalPlayer.Neutral
         and player.Team and player.Team == players.LocalPlayer.Team
-    if window and window.opened and options.solidMenu ~= false then return end
     if ally and esplib.style.team then return end
     data.profile = ally and not window and teammates or esplib
     local style = data.profile.style
@@ -599,29 +598,12 @@ function espfunctions.show_settings()
     local view = workspace.CurrentCamera.ViewportSize
     local side=math.clamp(math.min(view.X-32,view.Y-90),350,650)
     window = ui:window({name="Atlanta  |  Visuals", size=UDim2.fromOffset(side,side)})
-    if options.solidMenu ~= false then
-        local bg=Instance.new("ScreenGui")
-        bg.Name="AtlantaBackdrop"
-        bg.IgnoreGuiInset=true
-        bg.DisplayOrder=900000
-        ui.display_orders=900001
-        window.panel.DisplayOrder=900001
-        task.defer(function()
-            if not window then return end
-            local root=window.root
-            local delta=(workspace.CurrentCamera.ViewportSize-root.AbsoluteSize)/2-root.AbsolutePosition
-            root.Position+=UDim2.fromOffset(round(delta.X),round(delta.Y))
-        end)
-        bg.ResetOnSpawn=false
-        local fill=Instance.new("Frame")
-        fill.Size=UDim2.fromScale(1,1)
-        fill.BackgroundColor3=rgb(9,6,9)
-        fill.BorderSizePixel=0
-        fill.Parent=bg
-        bg.Parent=window.panel.Parent
-        window.backdrop=bg
-        ui:connection(window.panel:GetPropertyChangedSignal("Enabled"),function() bg.Enabled=window.panel.Enabled end)
-    end
+    task.defer(function()
+        if not window then return end
+        local root=window.root
+        local delta=(workspace.CurrentCamera.ViewportSize-root.AbsoluteSize)/2-root.AbsolutePosition
+        root.Position+=UDim2.fromOffset(round(delta.X),round(delta.Y))
+    end)
     if options.preview then previewPanel=mountPreview() end
     local watermark = ui:watermark({default="Player ESP"})
     local perf = {enabled=false}
@@ -691,10 +673,10 @@ function espfunctions.show_settings()
 
     local firstTab=window:tab({name="Players"})
     local world=window:tab({name="World"})
-    local client=window:tab({name="Style"})
-    local general=firstTab:column():section({name="General"})
+    local client=window:tab({name="Settings"})
+    local general=firstTab:column():section({name="Player ESP"})
     local objects=world:column():section({name="World"})
-    local appearance=client:column():section({name="Appearance"})
+    local menu=client:column():section({name="Interface"})
     local function playerPage(name,profile)
         local section=general
         local g={controls={},colors={},saved={}}
@@ -753,12 +735,11 @@ function espfunctions.show_settings()
         toggle("skeleton","Skeleton")
         toggle("visibleOnly","Visible Only")
         toggle("team","Team Check")
-        section=appearance
+        section:label({name="Overlay Style"})
         slide("thickness","Box Thickness",1,5)
         slide("scale","Text Scale (%)",75,200)
         slide("alpha","Overlay Opacity (%)",0,100)
         syncToggle(section,"overlay_sync")
-        ui:theme_chart(section)
         swatch(section:label({name="Box Outline"}),"outline","Box Outline",profile.box,"outline")
         slide("shade","Box Fill (%)",0,100)
         toggle("dynamic","Color by Health")
@@ -793,26 +774,29 @@ function espfunctions.show_settings()
     end
     if not options.settings and not options.disableCorners then esplib.box.type="corner" end
     playerPage("Players",esplib)
+    local hasWorld=false
     for _,label in ipairs({"Dropped Weapons","Grenade Trajectory","Bomb Timer","Defuse Kit"}) do
         local handler=options.world and options.world[label]
         if handler then
+            hasWorld=true
             objects:toggle({name=label,flag="world_"..label,callback=handler})
-        else
-            objects:label({name=label.." (unavailable)"})
         end
     end
-    local section=appearance
+    if not hasWorld then objects:label({name="No world overlays for this game."}) end
+    local section=menu
+    ui:theme_chart(section)
     ui.on_theme_changed=syncColors
     section:button_holder({})
     section:button({name="Restore Atlanta",callback=function() ui:apply_preset("Atlanta") end})
     if previewPanel then
-        section:toggle({name="ESP Preview",flag="overlay_preview",default=true,enabled=true,callback=previewPanel.show})
+        general:toggle({name="ESP Preview",flag="overlay_preview",default=true,enabled=true,callback=previewPanel.show})
     end
     section:toggle({name="Show FPS and Ping",flag="overlay_watermark",
         callback=function(on) perf.enabled=on; watermark.set_visible(on) end})
     section:slider({name="Control Size",flag="overlay_control_size",
         min=12,max=15,interval=1,default=13,callback=function(level) ui:set_ui_size(level) end})
-    local align=section
+    local align=general
+    align:label({name="Alignment"})
     local controls={}
     local function set(id,v) controls[id].set(v) end
     controls.padding = align:slider({name="Box Scale",flag="overlay_padding",min=100,max=160,
@@ -834,7 +818,9 @@ function espfunctions.show_settings()
     section:button({name="Hide Menu (Right Shift)",callback=function() window.set_menu_visibility(false) end})
     if not ui:apply_preset(options.theme or "Atlanta") then ui:apply_preset("Atlanta") end
     setSync(options.syncTheme == true)
+    window.open_settings = client.open_tab
     window.open_style = client.open_tab
+    window.open_players = firstTab.open_tab
     window.set_sync = setSync
     keyConnection = user_input_service.InputBegan:Connect(function(input, consumed)
         if not consumed and input.KeyCode == Enum.KeyCode.RightShift then
@@ -849,7 +835,6 @@ function espfunctions.unload()
     if keyConnection then keyConnection:Disconnect(); keyConnection = nil end
     if previewPanel then previewPanel.dispose(); previewPanel = nil end
     if iconLayer then iconLayer:Destroy(); iconLayer=nil end
-    if window and window.backdrop then window.backdrop:Destroy() end
     if ui then ui:unload_menu(); window, ui = nil, nil end
 
     if renderKey then run_service:UnbindFromRenderStep(renderKey); renderKey = nil end
