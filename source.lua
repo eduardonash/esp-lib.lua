@@ -227,15 +227,6 @@ local function render(instance, data)
     local a, b = vec(round(low.X), round(low.Y)), vec(round(high.X), round(high.Y))
     if b.X <= a.X or b.Y <= a.Y then return end
     local x = round((a.X+b.X)/2)
-    if window and window.main_outline.Visible then
-        local frame = window.main_outline
-        local start = frame.AbsolutePosition
-        local finish = start + frame.AbsoluteSize
-        local cap = style.gap + esplib.name.size + 3
-        local footer = style.gap + 2*esplib.distance.size + style.leading + 4
-        if math.max(b.X+style.flagSize*5, x+70) >= start.X and math.min(a.X-20,x-70) <= finish.X
-            and b.Y+footer >= start.Y and a.Y-cap <= finish.Y then return end
-    end
     if data.box and esplib.box.enabled then box(data, a, b) end
     if data.box and style.highlight then
         if not data.highlight then
@@ -284,7 +275,7 @@ local function render(instance, data)
         label(data,"tool",tool and tool.Name or "none",style.weaponColor,dist.size,x,y)
     end
     local tracer = esplib.tracer
-    if data.tracer and tracer.enabled and not (window and window.main_outline.Visible) then
+    if data.tracer and tracer.enabled then
         local start, target = origin(), (a+b)/2
         line(data,"lineBack",start,target,tracer.outline,3,1)
         line(data,"line",start,target,tracer.fill,1,2)
