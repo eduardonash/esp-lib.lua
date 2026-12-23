@@ -550,7 +550,7 @@ local palettes = {
     {"Ultraviolet", "B18AFF", "853DFF", "493769", "291F40", "171126", "EDE4FF", "0D071B", "090411"},
     {"Orchid",      "EC82FF", "DC32FF", "56345F", "311C39", "1C1024", "F9DFFF", "100716", "09030D"},
     {"Bubblegum",   "FF78B5", "FF328D", "64354D", "391D2D", "230F1B", "FFE4F1", "140811", "0E0309"},
-    {"Bordeaux",    "B14C71", "852345", "270915", "16040C", "0F0207", "F2DFE6", "0D0106", "000000"},
+    {"Bordeaux",    "B63F68", "852345", "401126", "1D0711", "17040C", "E6D9E0", "0E0208", "000000"},
     {"Crimson",     "FF5269", "FF183C", "602934", "341820", "1D0E14", "FFE0E4", "110509", "0C0204"},
     {"Ember",       "FF914A", "FF5C13", "5F3D2C", "352219", "20140F", "FFEBDD", "130A06", "0C0602"},
     {"Gold",        "FFD253", "FFAC0A", "58482C", "302818", "1C180F", "FFF1CC", "100D06", "080600"},
@@ -563,7 +563,7 @@ local themeKeys = {"accent","glow","inline","low_contrast","high_contrast","text
 local themeFlags = {"Accent","Glow","Inline","low_contrast","high_contrast","Main","Outline","Text Outline"}
 -- Selected text needs more contrast than a filled swatch.
 local function accentText(color)
-    if color:ToHex():upper() == "B14C71" then return hex("FF97B9") end
+    if color:ToHex():upper() == "B63F68" then return hex("F482A7") end
     return color
 end
 local refreshSwatches
@@ -647,7 +647,10 @@ end
 
         themes.preset[theme] = color
         if refreshSwatches then refreshSwatches() end
+        if self.on_theme_changed then self.on_theme_changed(themes.preset) end
     end
+
+    function library:theme_colors() return themes.preset end
 
     function library:theme_chart(section)
         paletteRow(section)
@@ -1142,6 +1145,7 @@ end
             })
 
             local items = main_window.items
+            window.content = items.holder
 
             window["tab_holder"] = library:create("Frame", {
                 Parent = items.holder,
@@ -1453,6 +1457,7 @@ end
             button:FindFirstChildOfClass("TextLabel").TextColor3 = accentText(themes.preset.accent)
 
             library.current_tab[2].Visible = true
+            if options.onOpen then options.onOpen() end
 
             if library.current_element_open and library.current_element_open ~= cfg then
                 library.current_element_open.set_visible(false)
@@ -1579,7 +1584,7 @@ end
             ScrollBarImageColor3 = themes.preset.accent,
             Active = true,
             AutomaticCanvasSize = Enum.AutomaticSize.Y,
-            ScrollBarThickness = 2,
+            ScrollBarThickness = 3,
             MidImage = "rbxassetid://103468666327206",
             TopImage = "rbxassetid://103468666327206",
             BottomImage = "rbxassetid://103468666327206",
