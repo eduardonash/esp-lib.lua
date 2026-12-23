@@ -112,7 +112,7 @@ local rgb, vec, round = Color3.fromRGB, Vector2.new, math.round
 local white, black = rgb(246,246,250), rgb(7,7,12)
 local ui, window, keyConnection, renderKey
 local style = {
-    enabled = true, team = false, range = 0, font = "Pixel", stroke = true,
+    enabled = true, thickness=1, scale=100, alpha=100, armor=false, skeleton=false, visibleOnly=false, team = false, range = 0, font = "Pixel", stroke = true,
     gap = 4, leading = 2, barGap = 3, width = 2, dynamic = true,
     weapon = false, state = options.showSettings == true, display = false, units = "Meters",
     highlight = options.showSettings == true, opacity = 38, rim = true, shade = 0,
@@ -154,7 +154,7 @@ local function draw(data, key, kind, color, z, alpha)
     end
     entry.frame = data.frame
     local object = entry.object
-    object.Color, object.Transparency, object.Visible = color, alpha or 1, true
+    object.Color, object.Transparency, object.Visible = color, (alpha or 1)*data.profile.style.alpha/100, true
     return object
 end
 
@@ -170,6 +170,7 @@ end
 
 local function label(data, key, value, color, size, x, y, above, left)
     local style = data.profile.style
+    size=round(size*style.scale/100)
     local t = draw(data, key, "Text", color, 6)
     t.Font, t.Size, t.Text = fonts[style.font], size, value
     t.Center, t.Outline, t.OutlineColor = not left, style.stroke, black
@@ -195,8 +196,8 @@ local function box(data, a, b)
         rect(data, "shade", a, size, cfg.fill, 1, true, 1, style.shade/100)
     end
     if cfg.type ~= "corner" or options.disableCorners then
-        rect(data, "border", a, size, cfg.outline, 3, false, 3)
-        rect(data, "edge", a, size, cfg.fill, 4, false, 1)
+        rect(data, "border", a, size, cfg.outline, 3, false, style.thickness+2)
+        rect(data, "edge", a, size, cfg.fill, 4, false, style.thickness)
         return
     end
     local n = math.max(1, round(math.min(size.X, size.Y)/4))
@@ -206,8 +207,8 @@ local function box(data, a, b)
         for j = 1, 2 do
             local q = p + (j == 1 and vec(sx*n,0) or vec(0,sy*n))
             local k = i*2+j
-            line(data, "outer"..k, p, q, cfg.outline, 3, 3)
-            line(data, "inner"..k, p, q, cfg.fill, 1, 4)
+            line(data, "outer"..k, p, q, cfg.outline, style.thickness+2, 3)
+            line(data, "inner"..k, p, q, cfg.fill, style.thickness, 4)
         end
     end
 end
@@ -241,7 +242,7 @@ local function drawOverlay(instance,data,player,humanoid,root,studs,low,high)
         end
         local h = data.highlight
         h.FillColor, h.OutlineColor = style.tint, style.accent
-        h.FillTransparency, h.OutlineTransparency = 1-style.opacity/100, style.rim and 0 or 1
+        h.FillTransparency, h.OutlineTransparency = 1-style.opacity*style.alpha/10000, style.rim and (1-style.alpha/100) or 1
         h.Enabled, data.lit = true, true
     end
     local hp = esplib.healthbar
@@ -254,6 +255,27 @@ local function drawOverlay(instance,data,player,humanoid,root,studs,low,high)
             local amount = math.max(1,round(height*pct))
             local color = style.dynamic and Color3.fromHSV(pct/3,0.8,1) or hp.fill
             rect(data,"hp",vec(left,b.Y-amount),vec(width,amount),color,4,true,1)
+        end
+    end
+    if style.armor then
+        local armor = tonumber(instance:GetAttribute("Armor")) or 0
+        local max = tonumber(instance:GetAttribute("MaxArmor")) or 100
+        if armor > 0 and max > 0 then
+            local amount=math.max(1,round((b.Y-a.Y)*math.min(armor/max,1)))
+            rect(data,"armor",vec(b.X+style.barGap,b.Y-amount),vec(style.width,amount),style.accent,4,true,1)
+        end
+    end
+    if style.skeleton and humanoid then
+        for _,part in ipairs(instance:GetChildren()) do
+            if not part:IsA("BasePart") then continue end
+            for _,joint in ipairs(part:GetChildren()) do
+                if not joint:IsA("Motor6D") or not joint.Part0 or not joint.Part1 then continue end
+                local p=camera:WorldToViewportPoint(joint.Part0.Position)
+                local q=camera:WorldToViewportPoint(joint.Part1.Position)
+                if p.Z>0 and q.Z>0 then
+                    line(data,"bone"..joint.Name,vec(p.X,p.Y)+esplib.offset,vec(q.X,q.Y)+esplib.offset,style.tint,1,5)
+                end
+            end
         end
     end
     local name, dist = esplib.name, esplib.distance
@@ -278,7 +300,29 @@ local function drawOverlay(instance,data,player,humanoid,root,studs,low,high)
     end
     if data.distance and style.weapon then
         local tool = instance:FindFirstChildOfClass("Tool")
-        label(data,"tool",tool and tool.Name or (data.sampleHealth and "[ Weapon ]" or "none"),style.weaponColor,dist.size,x,y)
+        if tool and tool.TextureId~="" and window then
+            if not iconLayer then
+                iconLayer=Instance.new("ScreenGui")
+                iconLayer.IgnoreGuiInset=true
+                iconLayer.ResetOnSpawn=false
+                iconLayer.Parent=window.panel.Parent
+            end
+            if not data.icon then
+                data.icon=Instance.new("ImageLabel")
+                data.icon.BackgroundTransparency=1
+                data.icon.AnchorPoint=Vector2.new(0.5,0)
+                data.icon.Parent=iconLayer
+            end
+            local size=round(24*style.scale/100)
+            data.icon.Size=UDim2.fromOffset(size,size)
+            data.icon.Position=UDim2.fromOffset(x,y)
+            data.icon.Image=tool.TextureId
+            data.icon.ImageTransparency=1-style.alpha/100
+            data.icon.ImageColor3=style.weaponColor
+            data.iconFrame=data.frame
+        elseif tool then
+            label(data,"tool",tool.Name,style.weaponColor,dist.size,x,y)
+        end
     end
     local tracer = esplib.tracer
     if data.tracer and tracer.enabled then
@@ -294,7 +338,9 @@ local function render(instance, data)
     local player = model and players:GetPlayerFromCharacter(instance)
     local ally = player and not player.Neutral and not players.LocalPlayer.Neutral
         and player.Team and player.Team == players.LocalPlayer.Team
-    data.profile = ally and teammates or esplib
+    if window and window.opened and options.solidMenu ~= false then return end
+    if ally and esplib.style.team then return end
+    data.profile = ally and not window and teammates or esplib
     local style = data.profile.style
     if not style.enabled then return end
     local humanoid = model and instance:FindFirstChildOfClass("Humanoid")
@@ -304,6 +350,7 @@ local function render(instance, data)
         root = instance:FindFirstChild("HumanoidRootPart") or instance.PrimaryPart or instance:FindFirstChildWhichIsA("BasePart")
     end
     if not root then return end
+    if style.visibleOnly and #camera:GetPartsObscuringTarget({root.Position},{instance,players.LocalPlayer.Character})>0 then return end
     local studs = (camera.CFrame.Position - root.Position).Magnitude
     if style.range > 0 and studs > style.range then return end
     local low, high, visible = get_bounding_box(instance, data.profile)
@@ -315,6 +362,7 @@ function espfunctions.remove(instance)
     local data = espinstances[instance]
     if not data then return end
     for _, entry in pairs(data.objects) do entry.object:Remove() end
+    if data.icon then data.icon:Destroy() end
     if data.highlight then data.highlight:Destroy() end
     espinstances[instance], bodycache[instance] = nil, nil
 end
@@ -328,6 +376,7 @@ function espfunctions.update(currentCamera)
             data.frame += 1
             data.lit = false
             render(instance, data)
+            if data.icon then data.icon.Visible=data.iconFrame==data.frame end
             for _, entry in pairs(data.objects) do
                 if entry.frame ~= data.frame then entry.object.Visible = false end
             end
@@ -541,17 +590,39 @@ local function mountPreview()
 end
 
 
-local previewPanel
+local previewPanel, iconLayer
 function espfunctions.show_settings()
     if window then window.set_menu_visibility(true); return window end
     ui = options.atlanta or assert(loadstring(game:HttpGet(
         "https://raw.githubusercontent.com/eduardonash/esp-lib.lua/c2613c1d5454875c6cf5f7340faee822b51db826/atlanta-ui.lua"
     )))()
     local view = workspace.CurrentCamera.ViewportSize
-    local width = math.clamp(math.floor((view.X-32)*0.8), 460, 860)
-    local height = math.clamp(math.floor((view.Y-96)*0.8), 330, 520)
-    window = ui:window({name = "Visuals   |   Right Shift", size = UDim2.fromOffset(width,height)})
-    previewPanel = mountPreview()
+    local side=math.clamp(math.min(view.X-32,view.Y-90),350,650)
+    window = ui:window({name="Atlanta  |  Visuals", size=UDim2.fromOffset(side,side)})
+    if options.solidMenu ~= false then
+        local bg=Instance.new("ScreenGui")
+        bg.Name="AtlantaBackdrop"
+        bg.IgnoreGuiInset=true
+        bg.DisplayOrder=900000
+        ui.display_orders=900001
+        window.panel.DisplayOrder=900001
+        task.defer(function()
+            if not window then return end
+            local root=window.root
+            local delta=(workspace.CurrentCamera.ViewportSize-root.AbsoluteSize)/2-root.AbsolutePosition
+            root.Position+=UDim2.fromOffset(round(delta.X),round(delta.Y))
+        end)
+        bg.ResetOnSpawn=false
+        local fill=Instance.new("Frame")
+        fill.Size=UDim2.fromScale(1,1)
+        fill.BackgroundColor3=rgb(9,6,9)
+        fill.BorderSizePixel=0
+        fill.Parent=bg
+        bg.Parent=window.panel.Parent
+        window.backdrop=bg
+        ui:connection(window.panel:GetPropertyChangedSignal("Enabled"),function() bg.Enabled=window.panel.Enabled end)
+    end
+    if options.preview then previewPanel=mountPreview() end
     local watermark = ui:watermark({default="Player ESP"})
     local perf = {enabled=false}
     watermark.set_visible(false)
@@ -618,11 +689,14 @@ function espfunctions.show_settings()
         table.insert(syncButtons,button)
     end
 
-    local firstTab
+    local firstTab=window:tab({name="Players"})
+    local world=window:tab({name="World"})
+    local client=window:tab({name="Style"})
+    local general=firstTab:column():section({name="General"})
+    local objects=world:column():section({name="World"})
+    local appearance=client:column():section({name="Appearance"})
     local function playerPage(name,profile)
-        local tab=window:tab({name=name,onOpen=function() previewProfile=profile end})
-        firstTab=firstTab or tab
-        local section=tab:column():section({name="Player ESP"})
+        local section=general
         local g={controls={},colors={},saved={}}
         table.insert(groups,g)
         local flags="esp_"..name.."_"
@@ -661,21 +735,34 @@ function espfunctions.show_settings()
         local function choice(id,label,items,obj,key)
             bind(section,"dropdown",id,label,obj,key,{items=items})
         end
-        toggle("enabled","Enabled")
-        syncToggle(section,flags.."sync")
-        local boxes=toggle("boxes","Box",profile.box,"enabled")
+        toggle("enabled","Enable")
+        local boxes=toggle("boxes","Bounding Box",profile.box,"enabled")
         swatch(boxes,"edge","Box Color",profile.box,"fill")
-        swatch(boxes,"outline","Box Outline",profile.box,"outline")
         if not options.disableCorners then
-            choice("type","Box Type",{"normal","corner"},profile.box,"type")
+            section:dropdown({name="Box Type",flag=flags.."type",items={"Corner","Normal"},
+                default=profile.box.type=="corner" and "Corner" or "Normal",
+                callback=function(value) profile.box.type=string.lower(value) end})
         end
-        slide("shade","Box Fill (%)",0,100)
-        swatch(toggle("health","Health Bar",profile.healthbar,"enabled"),"hpColor","Health Color",profile.healthbar,"fill")
-        toggle("dynamic","Color by Health")
-        swatch(toggle("names","Name",profile.name,"enabled"),"title","Name Color",profile.name,"fill")
-        toggle("display","Use Display Name")
-        swatch(toggle("weapon","Tool"),"toolColor","Tool Color",style,"weaponColor")
+        local hp=toggle("health","Health Bar",profile.healthbar,"enabled")
+        swatch(hp,"hpColor","Health Color",profile.healthbar,"fill")
+        swatch(hp,"hpOutline","Health Outline",profile.healthbar,"outline")
+        toggle("armor","Armor Bar")
+        swatch(toggle("names","Name Tag",profile.name,"enabled"),"title","Name Color",profile.name,"fill")
+        swatch(toggle("weapon","Weapon Icon"),"toolColor","Tool Color",style,"weaponColor")
         swatch(toggle("distance","Distance",profile.distance,"enabled"),"rangeColor","Distance Color",profile.distance,"fill")
+        toggle("skeleton","Skeleton")
+        toggle("visibleOnly","Visible Only")
+        toggle("team","Team Check")
+        section=appearance
+        slide("thickness","Box Thickness",1,5)
+        slide("scale","Text Scale (%)",75,200)
+        slide("alpha","Overlay Opacity (%)",0,100)
+        syncToggle(section,"overlay_sync")
+        ui:theme_chart(section)
+        swatch(section:label({name="Box Outline"}),"outline","Box Outline",profile.box,"outline")
+        slide("shade","Box Fill (%)",0,100)
+        toggle("dynamic","Color by Health")
+        toggle("display","Use Display Name")
         swatch(toggle("state","Movement Flags"),"flagColor","Flag Color")
         swatch(toggle("lines","Tracers",profile.tracer,"enabled"),"traceColor","Tracer Color",profile.tracer,"fill")
         choice("from","Tracer Origin",{"mouse","top","center","bottom","head"},profile.tracer,"from")
@@ -704,20 +791,23 @@ function espfunctions.show_settings()
         end
         if palettes[options.preset] then preset(g.controls,options.preset) end
     end
-    playerPage("Enemies",esplib)
-    playerPage("Teammates",teammates)
-    local client=window:tab({name="Client"})
-    local section=client:column():section({name="Menu Theme"})
-    ui:theme_chart(section)
-    syncToggle(section,"overlay_sync")
+    if not options.settings and not options.disableCorners then esplib.box.type="corner" end
+    playerPage("Players",esplib)
+    for _,label in ipairs({"Dropped Weapons","Grenade Trajectory","Bomb Timer","Defuse Kit"}) do
+        local handler=options.world and options.world[label]
+        if handler then
+            objects:toggle({name=label,flag="world_"..label,callback=handler})
+        else
+            objects:label({name=label.." (unavailable)"})
+        end
+    end
+    local section=appearance
     ui.on_theme_changed=syncColors
     section:button_holder({})
     section:button({name="Restore Atlanta",callback=function() ui:apply_preset("Atlanta") end})
-    section:toggle({name="ESP Preview",flag="overlay_preview",default=true,enabled=true,callback=previewPanel.show})
-    section:toggle({name="Rotate Avatar",flag="overlay_rotate",default=true,enabled=true,
-        callback=function(on) previewPanel.rotate=on end})
-    section:toggle({name="Animate Health",flag="overlay_animate",default=true,enabled=true,
-        callback=function(on) previewPanel.animate=on end})
+    if previewPanel then
+        section:toggle({name="ESP Preview",flag="overlay_preview",default=true,enabled=true,callback=previewPanel.show})
+    end
     section:toggle({name="Show FPS and Ping",flag="overlay_watermark",
         callback=function(on) perf.enabled=on; watermark.set_visible(on) end})
     section:slider({name="Control Size",flag="overlay_control_size",
@@ -758,6 +848,8 @@ end
 function espfunctions.unload()
     if keyConnection then keyConnection:Disconnect(); keyConnection = nil end
     if previewPanel then previewPanel.dispose(); previewPanel = nil end
+    if iconLayer then iconLayer:Destroy(); iconLayer=nil end
+    if window and window.backdrop then window.backdrop:Destroy() end
     if ui then ui:unload_menu(); window, ui = nil, nil end
 
     if renderKey then run_service:UnbindFromRenderStep(renderKey); renderKey = nil end
