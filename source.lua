@@ -290,15 +290,37 @@ local function expand(copy,part,factor)
     end
 end
 
-local function finish(style,name)
-    if style.material~="Satin" then return Enum.Material[style.material],style.tint end
+-- Baked palettes use the existing fill and rim. No extra geometry or lights.
+local finishes={
+    ["Pearl Glow"]={
+        material=Enum.Material.SmoothPlastic,reflectance=0.22,
+        head=rgb(204,184,255),body=rgb(166,139,255),limb=rgb(180,157,255),
+        leg=rgb(145,121,245),rim=rgb(248,224,255)
+    },
+    ["Liquid Sky"]={
+        material=Enum.Material.Ice,reflectance=0.14,
+        head=rgb(104,230,255),body=rgb(16,135,255),limb=rgb(36,168,255),
+        leg=rgb(12,69,188),rim=rgb(126,250,255)
+    }
+}
+local function finish(style,name,detail)
+    local preset=finishes[style.material]
+    if preset then
+        local color=preset.body
+        if name=="Head" or name=="Handle" then color=preset.head
+        elseif name:find("Leg") or name:find("Foot") then color=preset.leg
+        elseif name:find("Arm") or name:find("Hand") then color=preset.limb end
+        if detail==false then return Enum.Material.SmoothPlastic,color,0 end
+        return preset.material,color,preset.reflectance
+    end
+    if style.material~="Satin" then return Enum.Material[style.material],style.tint,0 end
     local color=style.tint
     if name=="Head" or name=="Handle" then
         color=color:Lerp(style.accent,0.32)
     elseif name:find("Leg") or name:find("Foot") then
         color=color:Lerp(black,0.24)
     end
-    return Enum.Material.SmoothPlastic,color
+    return Enum.Material.SmoothPlastic,color,0.12
 end
 
 local function chams(instance,data,style,height)
@@ -315,6 +337,8 @@ local function chams(instance,data,style,height)
     local fast=style.adaptive
     data.detail=not fast or height>(data.detail and 62 or 74)
     data.hats=not fast or height>(data.hats and 38 or 48)
+    local preset=finishes[style.material]
+    local edge=preset and preset.rim or style.accent
     local alpha=style.alpha*style.opacity/10000
     local eye=camera.CFrame.Position
     local pixel=2*math.tan(math.rad(camera.FieldOfView)*0.5)/math.max(1,camera.ViewportSize.Y)
@@ -340,10 +364,10 @@ local function chams(instance,data,style,height)
         end
         local moved=mesh.cf~=cf
         if moved then mesh.cf=cf; fill.CFrame=cf end
-        if mesh.alpha~=alpha or mesh.color~=style.tint or mesh.material~=style.material or mesh.accent~=style.accent then
+        if mesh.detail~=data.detail or mesh.alpha~=alpha or mesh.color~=style.tint or mesh.material~=style.material or mesh.accent~=style.accent then
             mesh.alpha,mesh.color,mesh.material,mesh.accent=alpha,style.tint,style.material,style.accent
-            fill.Material,fill.Color=finish(style,part.Name)
-            fill.Reflectance=style.material=="Satin" and 0.12 or 0
+            mesh.detail=data.detail
+            fill.Material,fill.Color,fill.Reflectance=finish(style,part.Name,data.detail)
             fill.Transparency=1-alpha
         end
         if data.detail and style.rim and style.rimStrength>0 then
@@ -353,7 +377,7 @@ local function chams(instance,data,style,height)
                 mesh.rim.Reflectance=0
                 mesh.rim.Parent=data.shell
             end
-            if not moved and not resized and mesh.eye==eye and mesh.pixel==pixel and mesh.edge==style.accent and mesh.edgeAlpha==style.rimStrength*style.alpha/10000 then continue end
+            if not moved and not resized and mesh.eye==eye and mesh.pixel==pixel and mesh.edge==edge and mesh.edgeAlpha==style.rimStrength*style.alpha/10000 then continue end
             mesh.eye,mesh.pixel=eye,pixel
             local ray=cf.Position-eye
             local depth=math.max(0.1,ray.Magnitude)
@@ -364,7 +388,7 @@ local function chams(instance,data,style,height)
                 mesh.scale=scale
             end
             mesh.rim.CFrame=cf+ray*(shift-1)
-            if mesh.edge~=style.accent then mesh.edge=style.accent; mesh.rim.Color=style.accent end
+            if mesh.edge~=edge then mesh.edge=edge; mesh.rim.Color=edge end
             local opacity=style.rimStrength*style.alpha/10000
             if mesh.edgeAlpha~=opacity then mesh.edgeAlpha=opacity; mesh.rim.Transparency=1-opacity end
         elseif mesh.rim then
@@ -774,14 +798,15 @@ local function mountPreview()
         end
         local lit = style.enabled and style.highlight
         rim.Visible, tint.Visible = lit and style.rim, lit
-        rim.ImageColor3 = style.accent
+        local preset=finishes[style.material]
+        rim.ImageColor3 = preset and preset.rim or style.accent
         local opacity=style.alpha*style.opacity/10000
         tint.ImageTransparency=1-opacity
         rim.ImageTransparency=1-style.rimStrength*style.alpha/10000
         if preview.material~=style.material or preview.color~=style.tint or preview.accent~=style.accent then
             preview.color,preview.accent=style.tint,style.accent
             preview.material=style.material
-            for _,p in ipairs(mask:GetChildren()) do p.Material,p.Color=finish(style,p.Name) end
+            for _,p in ipairs(mask:GetChildren()) do p.Material,p.Color,p.Reflectance=finish(style,p.Name,true) end
         end
         if not style.enabled then return end
         local inset = game:GetService("GuiService"):GetGuiInset()
@@ -1016,7 +1041,7 @@ function espfunctions.show_settings()
         syncToggle(section,"overlay_sync")
         slide("alpha","Overlay Opacity (%)",0,100)
         swatch(toggle("highlight","Chams"),"tint","Chams Fill")
-        choice("material","Material",{"Satin","SmoothPlastic","Neon","Glass","ForceField"})
+        choice("material","Material",{"Satin","Pearl Glow","Liquid Sky","SmoothPlastic","Neon","Glass","ForceField"})
         slide("opacity","Chams Opacity (%)",0,100)
         swatch(toggle("rim","Rim Light"),"accent","Rim Color")
         slide("rimStrength","Rim Strength (%)",0,100)
