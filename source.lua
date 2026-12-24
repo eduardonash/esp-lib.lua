@@ -70,13 +70,17 @@ local function get_bounding_box(instance, profile)
     elseif instance:IsA("Model") then
         local cached = bodycache[instance]
         if not cached or os.clock() >= cached.nextScan then
-            cached = { parts = {}, nextScan = os.clock() + 0.5 }
+            cached = { parts = {}, surfaces = {}, nextScan = os.clock() + 0.5 }
             for _, part in ipairs(instance:GetChildren()) do
                 if part:IsA("BasePart") then
                     cached.parts[#cached.parts + 1] = part
-                elseif not options.excludeAccessories and part:IsA("Accessory") then
+                    table.insert(cached.surfaces,part)
+                elseif part:IsA("Accessory") then
                     local handle = part:FindFirstChild("Handle")
-                    if handle and handle:IsA("BasePart") then cached.parts[#cached.parts + 1] = handle end
+                    if handle and handle:IsA("BasePart") then
+                        table.insert(cached.surfaces,handle)
+                        if not options.excludeAccessories then table.insert(cached.parts,handle) end
+                    end
                 end
             end
             bodycache[instance] = cached
@@ -115,8 +119,8 @@ local style = {
     enabled = true, thickness=1, scale=100, alpha=100, armor=false, skeleton=false, visibleOnly=false, team = false, range = 0, font = "Pixel", stroke = true,
     gap = 4, leading = 2, barGap = 3, width = 2, dynamic = true,
     weapon = false, state = options.showSettings == true, display = false, units = "Meters",
-    material="Neon", boneColor=white, boneWidth=2, boneOutline=true,
-    highlight = options.showSettings == true, opacity = 38, rim = true, shade = 0,
+    material="Satin", rimStrength=75, accessories=true, boneColor=white, boneWidth=2, boneOutline=true,
+    highlight = options.showSettings == true, opacity = 72, rim = true, shade = 0,
     accent = rgb(148,191,255), tint = rgb(107,158,247), weaponColor = white,
     flagColor = white, dead = false, flagSize = 11,
 }
@@ -248,6 +252,28 @@ local function clearChams(data)
     end
 end
 
+-- Project an enlarged copy behind the real part. The opaque avatar masks
+-- its interior, leaving a screen-size rim instead of a second wash of color.
+local function expand(copy,part,factor)
+    copy.Size=part.Size*factor
+    local mesh=copy:FindFirstChildOfClass("SpecialMesh")
+    if mesh and mesh.MeshType==Enum.MeshType.FileMesh then
+        local original=part:FindFirstChildOfClass("SpecialMesh")
+        if original then mesh.Scale=original.Scale*factor end
+    end
+end
+
+local function finish(style,name)
+    if style.material~="Satin" then return Enum.Material[style.material],style.tint end
+    local color=style.tint
+    if name=="Head" or name=="Handle" then
+        color=color:Lerp(style.accent,0.32)
+    elseif name:find("Leg") or name:find("Foot") then
+        color=color:Lerp(black,0.24)
+    end
+    return Enum.Material.SmoothPlastic,color
+end
+
 local function chams(instance,data,style)
     local cache=bodycache[instance]
     if not cache then return end
@@ -259,8 +285,11 @@ local function chams(instance,data,style)
     if data.shell.Parent~=camera then data.shell.Parent=camera end
     data.lit=true
     local alpha=style.alpha*style.opacity/10000
-    for _,part in ipairs(cache.parts) do
+    local eye=camera.CFrame.Position
+    local pixel=2*math.tan(math.rad(camera.FieldOfView)*0.5)/math.max(1,camera.ViewportSize.Y)
+    for _,part in ipairs(cache.surfaces) do
         if not part.Parent or part.Name=="HumanoidRootPart" or part.Transparency>=1 then continue end
+        if not style.accessories and part.Parent:IsA("Accessory") then continue end
         local mesh=data.meshes[part]
         if not mesh then
             local fill=surface(part)
@@ -271,35 +300,41 @@ local function chams(instance,data,style)
         end
         mesh.frame=data.frame
         local fill=mesh.fill
+        local cf=part.CFrame
         local resized=mesh.size~=part.Size
-        local changed=mesh.alpha~=alpha or mesh.color~=style.tint or mesh.material~=style.material
         if resized then
             mesh.size=part.Size
-            fill.Size=mesh.size+Vector3.one*0.025
+            mesh.radius=math.max(0.1,mesh.size.Magnitude*0.5)
+            expand(fill,part,1.018)
         end
-        fill.CFrame=part.CFrame
-        if changed then
-            mesh.alpha,mesh.color,mesh.material=alpha,style.tint,style.material
-            fill.Material=Enum.Material[style.material]
-            fill.Color=style.tint
+        fill.CFrame=cf
+        if mesh.alpha~=alpha or mesh.color~=style.tint or mesh.material~=style.material or mesh.accent~=style.accent then
+            mesh.alpha,mesh.color,mesh.material,mesh.accent=alpha,style.tint,style.material,style.accent
+            fill.Material,fill.Color=finish(style,part.Name)
+            fill.Reflectance=style.material=="Satin" and 0.12 or 0
             fill.Transparency=1-alpha
         end
-        if style.rim then
+        if style.rim and style.rimStrength>0 then
             if not mesh.rim then
-                resized,changed=true,true
                 mesh.rim=fill:Clone()
-                mesh.rim.Material=Enum.Material.ForceField
+                mesh.rim.Material=Enum.Material.Neon
+                mesh.rim.Reflectance=0
                 mesh.rim.Parent=data.shell
             end
-            if resized then mesh.rim.Size=part.Size+Vector3.one*0.095 end
-            mesh.rim.CFrame=part.CFrame
-            if changed or mesh.rim.Color~=style.accent then
-                mesh.rim.Color=style.accent
-                mesh.rim.Transparency=1-math.min(1,alpha*1.6)
+            local ray=cf.Position-eye
+            local depth=math.max(0.1,ray.Magnitude)
+            local shift=1+mesh.radius*1.15/depth
+            local scale=shift*(1.018+math.clamp(pixel*depth*1.8/mesh.radius,0.025,0.19))
+            if resized or not mesh.scale or math.abs(scale-mesh.scale)>0.002 then
+                expand(mesh.rim,part,scale)
+                mesh.scale=scale
             end
+            mesh.rim.CFrame=cf+ray*(shift-1)
+            mesh.rim.Color=style.accent
+            mesh.rim.Transparency=1-style.rimStrength*style.alpha/10000
         elseif mesh.rim then
             mesh.rim:Destroy()
-            mesh.rim=nil
+            mesh.rim,mesh.scale=nil,nil
         end
     end
     for part,mesh in pairs(data.meshes) do
@@ -367,7 +402,7 @@ local function drawOverlay(instance,data,player,humanoid,root,studs,low,high)
     if b.X <= a.X or b.Y <= a.Y then return end
     local x = round((a.X+b.X)/2)
     if data.box and esplib.box.enabled then box(data, a, b) end
-    if data.box and style.highlight and not data.sampleHealth and style.opacity>0 and style.alpha>0 then
+    if data.box and style.highlight and not data.sampleHealth and (style.opacity>0 or style.rim and style.rimStrength>0) and style.alpha>0 then
         chams(instance,data,style)
     end
     local hp = esplib.healthbar
@@ -588,7 +623,7 @@ local function mountPreview()
         v.Parent = scene
         return v
     end
-    local rim = layer("Outline",1,1.025)
+    local rim = layer("Outline",1,1.035)
     local body = layer("Avatar",2,1)
     local tint = layer("Highlight",3,1)
     local data = {objects={},frame=0,box=true,healthbar=true,name=true,distance=true,tracer=true}
@@ -672,13 +707,14 @@ local function mountPreview()
         end
         local lit = style.enabled and style.highlight
         rim.Visible, tint.Visible = lit and style.rim, lit
-        rim.ImageColor3, tint.ImageColor3 = style.accent,style.tint
+        rim.ImageColor3 = style.accent
         local opacity=style.alpha*style.opacity/10000
         tint.ImageTransparency=1-opacity
-        rim.ImageTransparency=1-math.min(1,opacity*1.6)
-        if preview.material~=style.material then
+        rim.ImageTransparency=1-style.rimStrength*style.alpha/10000
+        if preview.material~=style.material or preview.color~=style.tint or preview.accent~=style.accent then
+            preview.color,preview.accent=style.tint,style.accent
             preview.material=style.material
-            for _,p in ipairs(mask:GetChildren()) do p.Material=Enum.Material[style.material] end
+            for _,p in ipairs(mask:GetChildren()) do p.Material,p.Color=finish(style,p.Name) end
         end
         if not style.enabled then return end
         local inset = game:GetService("GuiService"):GetGuiInset()
@@ -908,9 +944,11 @@ function espfunctions.show_settings()
         syncToggle(section,"overlay_sync")
         slide("alpha","Overlay Opacity (%)",0,100)
         swatch(toggle("highlight","Chams"),"tint","Chams Fill")
-        choice("material","Material",{"SmoothPlastic","Neon","Glass","ForceField"})
-        swatch(toggle("rim","Outer Shell"),"accent","Shell Color")
+        choice("material","Material",{"Satin","SmoothPlastic","Neon","Glass","ForceField"})
         slide("opacity","Chams Opacity (%)",0,100)
+        swatch(toggle("rim","Rim Light"),"accent","Rim Color")
+        slide("rimStrength","Rim Strength (%)",0,100)
+        toggle("accessories","Include Accessories")
         swatch(toggle("skeleton","Skeleton"),"boneColor","Skeleton Color")
         toggle("boneOutline","Skeleton Outline")
         slide("boneWidth","Bone Thickness",1,4)
