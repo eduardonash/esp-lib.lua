@@ -299,10 +299,78 @@ local finishes={
     },
     ["Liquid Sky"]={
         material=Enum.Material.Ice,reflectance=0.14,
-        head=rgb(104,230,255),body=rgb(16,135,255),limb=rgb(36,168,255),
-        leg=rgb(12,69,188),rim=rgb(126,250,255)
+        head=rgb(102,241,255),body=rgb(5,140,255),limb=rgb(31,195,255),
+        leg=rgb(12,69,188),rim=rgb(196,255,255)
     }
 }
+-- A single immutable cloud map shared by the preview and all close-up fills.
+local skyImage,skyContent,skyAttempted
+local function bakeSky()
+    local n=128
+    local pixels=buffer.create(n*n*4)
+    for y=0,n-1 do
+        local v=y/(n-1)
+        for x=0,n-1 do
+            local u=x/(n-1)
+            local a=math.cos(u*math.pi*2)
+            local b=math.sin(u*math.pi*2)
+            local h=v+0.08*math.noise(a*0.6,b*0.6,v*2+2.7)
+            local noise=math.noise(a*0.38,b*0.38,h*5.4)
+                +0.52*math.noise(a*0.95,b*0.95,h*12)
+                +0.24*math.noise(a*2.4,b*2.4,h*26)
+                +0.12*math.noise(a*5,b*5,h*56)
+            local mist=math.clamp(0.43+noise*1.18+0.28*math.cos(h*10)-v*0.44,0,1)
+            local shine=math.exp(-v*14)+0.24*math.exp(-math.min(u,1-u)*26)
+            local t=math.clamp(mist+shine,0,1)
+            local i=(y*n+x)*4
+            buffer.writeu8(pixels,i,round(8+247*t*t))
+            buffer.writeu8(pixels,i+1,round(81+174*math.sqrt(t)))
+            buffer.writeu8(pixels,i+2,255)
+            buffer.writeu8(pixels,i+3,round(224*t))
+        end
+    end
+    skyImage=game:GetService("AssetService"):CreateEditableImage({Size=vec(n,n)})
+    skyImage:WritePixelsBuffer(Vector2.zero,vec(n,n),pixels)
+    return Content.fromObject(skyImage)
+end
+
+local skyFaces={Enum.NormalId.Front,Enum.NormalId.Back,Enum.NormalId.Left,Enum.NormalId.Right}
+local function clouds(part,active,opacity)
+    local first=part:FindFirstChild("SkyMist")
+    if not active then
+        if first then
+            for _,v in ipairs(part:GetChildren()) do
+                if v.Name=="SkyMist" then v:Destroy() end
+            end
+        end
+        return
+    end
+    if not skyAttempted then
+        skyAttempted=true
+        local ok,content=pcall(bakeSky)
+        if ok then skyContent=content end
+    end
+    if not skyContent then return end
+    local fade=1-opacity*(part.Name=="Head" and 0.62 or part.Name:find("Leg") and 0.44 or 1)
+    if first then
+        if math.abs(first.Transparency-fade)>0.001 then
+            for _,v in ipairs(part:GetChildren()) do
+                if v.Name=="SkyMist" then v.Transparency=fade end
+            end
+        end
+        return
+    end
+    for _,face in ipairs(skyFaces) do
+        if part.Name=="Head" and face~=Enum.NormalId.Front then continue end
+        local decal=Instance.new("Decal")
+        decal.Name="SkyMist"
+        decal.Face=face
+        decal.TextureContent=skyContent
+        decal.Transparency=fade
+        decal.Parent=part
+    end
+end
+
 local function finish(style,name,detail)
     local preset=finishes[style.material]
     if preset then
@@ -338,7 +406,9 @@ local function chams(instance,data,style,height)
     data.detail=not fast or height>(data.detail and 62 or 74)
     data.hats=not fast or height>(data.hats and 38 or 48)
     local preset=finishes[style.material]
+    local sky=style.material=="Liquid Sky"
     local edge=preset and preset.rim or style.accent
+    local rimAlpha=math.min(1,style.rimStrength/100*(sky and 1.35 or 1))*style.alpha/100
     local alpha=style.alpha*style.opacity/10000
     local eye=camera.CFrame.Position
     local pixel=2*math.tan(math.rad(camera.FieldOfView)*0.5)/math.max(1,camera.ViewportSize.Y)
@@ -369,27 +439,29 @@ local function chams(instance,data,style,height)
             mesh.detail=data.detail
             fill.Material,fill.Color,fill.Reflectance=finish(style,part.Name,data.detail)
             fill.Transparency=1-alpha
+            clouds(fill,sky and data.detail and part.Name~="Handle",alpha)
         end
         if data.detail and style.rim and style.rimStrength>0 then
             if not mesh.rim then
                 mesh.rim=fill:Clone()
+                clouds(mesh.rim,false,0)
                 mesh.rim.Material=Enum.Material.SmoothPlastic
                 mesh.rim.Reflectance=0
                 mesh.rim.Parent=data.shell
             end
-            if not moved and not resized and mesh.eye==eye and mesh.pixel==pixel and mesh.edge==edge and mesh.edgeAlpha==style.rimStrength*style.alpha/10000 then continue end
+            if not moved and not resized and mesh.eye==eye and mesh.pixel==pixel and mesh.edge==edge and mesh.edgeAlpha==rimAlpha then continue end
             mesh.eye,mesh.pixel=eye,pixel
             local ray=cf.Position-eye
             local depth=math.max(0.1,ray.Magnitude)
             local shift=1+mesh.radius*1.15/depth
-            local scale=shift*(1.018+math.clamp(pixel*depth*1.8/mesh.radius,0.025,0.19))
+            local scale=shift*(1.018+math.clamp(pixel*depth*(sky and 2.6 or 1.8)/mesh.radius,0.025,0.19))
             if resized or not mesh.scale or math.abs(scale-mesh.scale)>0.002 then
                 expand(mesh.rim,part,scale)
                 mesh.scale=scale
             end
             mesh.rim.CFrame=cf+ray*(shift-1)
             if mesh.edge~=edge then mesh.edge=edge; mesh.rim.Color=edge end
-            local opacity=style.rimStrength*style.alpha/10000
+            local opacity=rimAlpha
             if mesh.edgeAlpha~=opacity then mesh.edgeAlpha=opacity; mesh.rim.Transparency=1-opacity end
         elseif mesh.rim then
             mesh.rim:Destroy()
@@ -802,11 +874,17 @@ local function mountPreview()
         rim.ImageColor3 = preset and preset.rim or style.accent
         local opacity=style.alpha*style.opacity/10000
         tint.ImageTransparency=1-opacity
-        rim.ImageTransparency=1-style.rimStrength*style.alpha/10000
+        local sky=style.material=="Liquid Sky"
+        rim.ImageTransparency=1-math.min(1,style.rimStrength/100*(sky and 1.35 or 1))*style.alpha/100
         if preview.material~=style.material or preview.color~=style.tint or preview.accent~=style.accent then
             preview.color,preview.accent=style.tint,style.accent
             preview.material=style.material
-            for _,p in ipairs(mask:GetChildren()) do p.Material,p.Color,p.Reflectance=finish(style,p.Name,true) end
+            local scale=sky and 1.055 or 1.035
+            rim.Size=UDim2.fromScale(scale,scale)
+            for _,p in ipairs(mask:GetChildren()) do
+                p.Material,p.Color,p.Reflectance=finish(style,p.Name,true)
+                clouds(p,sky,1)
+            end
         end
         if not style.enabled then return end
         local inset = game:GetService("GuiService"):GetGuiInset()
@@ -1137,6 +1215,8 @@ function espfunctions.unload()
 
     if renderKey then run_service:UnbindFromRenderStep(renderKey); renderKey = nil end
     for instance in pairs(espinstances) do espfunctions.remove(instance) end
+    if skyImage then skyImage:Destroy() end
+    skyImage,skyContent,skyAttempted=nil,nil,nil
 end
 
 espfunctions.get_bounds = function(instance, currentCamera)
