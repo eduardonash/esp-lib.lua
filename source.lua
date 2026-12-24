@@ -70,9 +70,10 @@ local function get_bounding_box(instance, profile)
     elseif instance:IsA("Model") then
         local cached = bodycache[instance]
         if not cached or os.clock() >= cached.nextScan then
-            cached = { parts = {}, surfaces = {}, nextScan = os.clock() + 0.5 }
+            cached = { parts = {}, surfaces = {}, byName={}, joints={}, nextScan = os.clock() + 0.5 }
             for _, part in ipairs(instance:GetChildren()) do
                 if part:IsA("BasePart") then
+                    cached.byName[part.Name]=part
                     cached.parts[#cached.parts + 1] = part
                     table.insert(cached.surfaces,part)
                 elseif part:IsA("Accessory") then
@@ -91,24 +92,29 @@ local function get_bounding_box(instance, profile)
     if not root or not root.Parent then return Vector2.zero, Vector2.zero, false end
     -- Project actual part corners. Empty corners of a combined 3D box
     -- can pull one side outward when the camera is close or off-axis.
-    local min, max = Vector2.new(math.huge,math.huge), Vector2.new(-math.huge,-math.huge)
-    for _, part in ipairs(parts) do
-        if part.Parent then
-            local frame, half = part.CFrame, part.Size * 0.5
-            for _, sign in ipairs(signs) do
-                local point = frame:PointToWorldSpace(half * sign)
-                local projected = camera:WorldToViewportPoint(point)
-                if projected.Z <= 0.1 then return Vector2.zero, Vector2.zero, false end
-                local pixel = Vector2.new(projected.X, projected.Y)
-                min, max = min:Min(pixel), max:Max(pixel)
-            end
+    -- Transform each part once, then project its eight corners in camera space.
+    local view=camera.ViewportSize
+    local focal=view.Y/(2*math.tan(math.rad(camera.FieldOfView)*0.5))
+    local eye=camera.CFrame
+    local x0,y0,x1,y1=math.huge,math.huge,-math.huge,-math.huge
+    for _,part in ipairs(parts) do
+        if not part.Parent then continue end
+        local frame=eye:ToObjectSpace(part.CFrame)
+        local half=part.Size*0.5
+        for _,sign in ipairs(signs) do
+            local p=frame*(half*sign)
+            if p.Z>=-0.1 then return Vector2.zero,Vector2.zero,false end
+            local k=focal/-p.Z
+            local x,y=p.X*k,-p.Y*k
+            x0,y0=math.min(x0,x),math.min(y0,y)
+            x1,y1=math.max(x1,x),math.max(y1,y)
         end
     end
-    if min.X == math.huge then return Vector2.zero, Vector2.zero, false end
+    if x0==math.huge then return Vector2.zero,Vector2.zero,false end
+    local min,max=view*0.5+Vector2.new(x0,y0),view*0.5+Vector2.new(x1,y1)
     local margin = (max - min) * (math.max(1, esplib.box.padding or 1) - 1) * 0.5
     local offset = esplib.offset or Vector2.zero
     min, max = min - margin + offset, max + margin + offset
-    local view = camera.ViewportSize
     return min, max, max.X >= 0 and max.Y >= 0 and min.X <= view.X and min.Y <= view.Y
 end
 
@@ -119,7 +125,7 @@ local style = {
     enabled = true, thickness=1, scale=100, alpha=100, armor=false, skeleton=false, visibleOnly=false, team = false, range = 0, font = "Pixel", stroke = true,
     gap = 4, leading = 2, barGap = 3, width = 2, dynamic = true,
     weapon = false, state = options.showSettings == true, display = false, units = "Meters",
-    material="Satin", rimStrength=75, accessories=true, boneColor=white, boneWidth=2, boneOutline=true,
+    adaptive=true, material="Satin", rimStrength=75, accessories=true, boneColor=white, boneWidth=2, boneOutline=true,
     highlight = options.showSettings == true, opacity = 72, rim = true, shade = 0,
     accent = rgb(148,191,255), tint = rgb(107,158,247), weaponColor = white,
     flagColor = white, dead = false, flagSize = 11,
@@ -153,38 +159,59 @@ local function draw(data, key, kind, color, z, alpha)
     end
     entry.frame = data.frame
     local object = entry.object
-    object.Color, object.Transparency, object.Visible = color, (alpha or 1)*data.profile.style.alpha/100, true
-    return object
+    local opacity=(alpha or 1)*data.profile.style.alpha/100
+    if entry.color~=color then entry.color=color; object.Color=color end
+    if entry.alpha~=opacity then entry.alpha=opacity; object.Transparency=opacity end
+    if not entry.visible then entry.visible=true; object.Visible=true end
+    return object,entry
 end
 
-local function rect(data, key, pos, size, color, z, filled, thickness, alpha)
-    local r = draw(data, key, "Square", color, z, alpha)
-    r.Position, r.Size, r.Filled, r.Thickness = pos, size, filled, thickness
+local function sweep(data)
+    for _,entry in pairs(data.objects) do
+        if entry.visible and entry.frame~=data.frame then
+            entry.visible=false
+            entry.object.Visible=false
+        end
+    end
 end
 
-local function line(data, key, a, b, color, width, z)
-    local l = draw(data, key, "Line", color, z)
-    l.From, l.To, l.Thickness = a, b, width
+local function rect(data,key,pos,size,color,z,filled,thickness,alpha)
+    local r,c=draw(data,key,"Square",color,z,alpha)
+    if c.pos~=pos then c.pos=pos; r.Position=pos end
+    if c.size~=size then c.size=size; r.Size=size end
+    if c.filled~=filled then c.filled=filled; r.Filled=filled end
+    if c.width~=thickness then c.width=thickness; r.Thickness=thickness end
 end
 
-local function label(data, key, value, color, size, x, y, above, left)
-    local style = data.profile.style
+local function line(data,key,a,b,color,width,z)
+    local l,c=draw(data,key,"Line",color,z)
+    if c.a~=a then c.a=a; l.From=a end
+    if c.b~=b then c.b=b; l.To=b end
+    if c.width~=width then c.width=width; l.Thickness=width end
+end
+
+local function label(data,key,value,color,size,x,y,above,left)
+    local style=data.profile.style
     size=round(size*style.scale/100)
-    local t = draw(data, key, "Text", color, 6)
-    t.Font, t.Size, t.Text = fonts[style.font], size, value
-    t.Center, t.Outline, t.OutlineColor = not left, style.stroke, black
-    local h = math.ceil(t.TextBounds.Y)
-    if h < 1 then h = size end
+    local t,c=draw(data,key,"Text",color,6)
+    if c.font~=style.font or c.size~=size or c.value~=value then
+        c.font,c.size,c.value=style.font,size,value
+        t.Font,t.Size,t.Text=fonts[style.font],size,value
+        c.height=math.ceil(t.TextBounds.Y)
+    end
+    if c.stroke~=style.stroke or c.center~=not left then
+        c.stroke,c.center=style.stroke,not left
+        t.Center,t.Outline,t.OutlineColor=c.center,c.stroke,black
+    end
+    local h=c.height>0 and c.height or size
     if data.clipStart then
         local w = t.TextBounds.X
         local minX = data.clipStart.X + (left and 0 or w/2)
         local maxX = data.clipEnd.X - (left and w or w/2)
         x = round(math.clamp(x,minX,math.max(minX,maxX)))
         y = math.clamp(above and y-h or y,data.clipStart.Y,math.max(data.clipStart.Y,data.clipEnd.Y-h))
-        t.Position = vec(x,y)
-    else
-        t.Position = vec(x, above and y - h or y)
-    end
+    elseif above then y-=h end
+    if c.x~=x or c.y~=y then c.x,c.y=x,y; t.Position=vec(x,y) end
     return h
 end
 
@@ -274,7 +301,7 @@ local function finish(style,name)
     return Enum.Material.SmoothPlastic,color
 end
 
-local function chams(instance,data,style)
+local function chams(instance,data,style,height)
     local cache=bodycache[instance]
     if not cache then return end
     if not data.shell then
@@ -284,12 +311,16 @@ local function chams(instance,data,style)
     end
     if data.shell.Parent~=camera then data.shell.Parent=camera end
     data.lit=true
+    -- Hysteresis prevents repeated cloning at detail boundaries.
+    local fast=style.adaptive
+    data.detail=not fast or height>(data.detail and 62 or 74)
+    data.hats=not fast or height>(data.hats and 38 or 48)
     local alpha=style.alpha*style.opacity/10000
     local eye=camera.CFrame.Position
     local pixel=2*math.tan(math.rad(camera.FieldOfView)*0.5)/math.max(1,camera.ViewportSize.Y)
     for _,part in ipairs(cache.surfaces) do
         if not part.Parent or part.Name=="HumanoidRootPart" or part.Transparency>=1 then continue end
-        if not style.accessories and part.Parent:IsA("Accessory") then continue end
+        if (not style.accessories or not data.hats) and part.Parent:IsA("Accessory") then continue end
         local mesh=data.meshes[part]
         if not mesh then
             local fill=surface(part)
@@ -307,20 +338,23 @@ local function chams(instance,data,style)
             mesh.radius=math.max(0.1,mesh.size.Magnitude*0.5)
             expand(fill,part,1.018)
         end
-        fill.CFrame=cf
+        local moved=mesh.cf~=cf
+        if moved then mesh.cf=cf; fill.CFrame=cf end
         if mesh.alpha~=alpha or mesh.color~=style.tint or mesh.material~=style.material or mesh.accent~=style.accent then
             mesh.alpha,mesh.color,mesh.material,mesh.accent=alpha,style.tint,style.material,style.accent
             fill.Material,fill.Color=finish(style,part.Name)
             fill.Reflectance=style.material=="Satin" and 0.12 or 0
             fill.Transparency=1-alpha
         end
-        if style.rim and style.rimStrength>0 then
+        if data.detail and style.rim and style.rimStrength>0 then
             if not mesh.rim then
                 mesh.rim=fill:Clone()
-                mesh.rim.Material=Enum.Material.Neon
+                mesh.rim.Material=Enum.Material.SmoothPlastic
                 mesh.rim.Reflectance=0
                 mesh.rim.Parent=data.shell
             end
+            if not moved and not resized and mesh.eye==eye and mesh.pixel==pixel and mesh.edge==style.accent and mesh.edgeAlpha==style.rimStrength*style.alpha/10000 then continue end
+            mesh.eye,mesh.pixel=eye,pixel
             local ray=cf.Position-eye
             local depth=math.max(0.1,ray.Magnitude)
             local shift=1+mesh.radius*1.15/depth
@@ -330,11 +364,12 @@ local function chams(instance,data,style)
                 mesh.scale=scale
             end
             mesh.rim.CFrame=cf+ray*(shift-1)
-            mesh.rim.Color=style.accent
-            mesh.rim.Transparency=1-style.rimStrength*style.alpha/10000
+            if mesh.edge~=style.accent then mesh.edge=style.accent; mesh.rim.Color=style.accent end
+            local opacity=style.rimStrength*style.alpha/10000
+            if mesh.edgeAlpha~=opacity then mesh.edgeAlpha=opacity; mesh.rim.Transparency=1-opacity end
         elseif mesh.rim then
             mesh.rim:Destroy()
-            mesh.rim,mesh.scale=nil,nil
+            mesh.rim,mesh.scale,mesh.edge,mesh.edgeAlpha=nil,nil,nil,nil
         end
     end
     for part,mesh in pairs(data.meshes) do
@@ -353,10 +388,15 @@ local function skeleton(model,data,style)
         local p=camera:WorldToViewportPoint(point)
         if p.Z>0 then return vec(p.X,p.Y)+data.profile.offset end
     end
+    local cache=bodycache[model]
     local function joint(name,limb,y)
-        local part=model:FindFirstChild(limb)
+        local part=cache and cache.byName[limb] or model:FindFirstChild(limb)
         if not part or not part:IsA("BasePart") then return end
-        local attachment=part:FindFirstChild(name.."RigAttachment")
+        local attachment=cache and cache.joints[part]
+        if attachment==nil then
+            attachment=part:FindFirstChild(name.."RigAttachment") or false
+            if cache then cache.joints[part]=attachment end
+        end
         if attachment and attachment:IsA("Attachment") then return project(attachment.WorldPosition) end
         return project(part.CFrame:PointToWorldSpace(Vector3.new(0,y*part.Size.Y,0)))
     end
@@ -402,8 +442,8 @@ local function drawOverlay(instance,data,player,humanoid,root,studs,low,high)
     if b.X <= a.X or b.Y <= a.Y then return end
     local x = round((a.X+b.X)/2)
     if data.box and esplib.box.enabled then box(data, a, b) end
-    if data.box and style.highlight and not data.sampleHealth and (style.opacity>0 or style.rim and style.rimStrength>0) and style.alpha>0 then
-        chams(instance,data,style)
+    if data.box and (not style.adaptive or b.Y-a.Y>=12) and style.highlight and not data.sampleHealth and (style.opacity>0 or style.rim and style.rimStrength>0) and style.alpha>0 then
+        chams(instance,data,style,b.Y-a.Y)
     end
     local hp = esplib.healthbar
     if data.healthbar and hp.enabled and (data.sampleHealth or (humanoid and humanoid.MaxHealth > 0)) then
@@ -485,13 +525,17 @@ end
 local function render(instance, data)
     if not camera then return end
     local model = instance:IsA("Model")
-    local player = model and players:GetPlayerFromCharacter(instance)
+    local player=data.player
+    if model and (not player or player.Character~=instance) then
+        player=players:GetPlayerFromCharacter(instance)
+        data.player=player
+    end
     local ally = player and not player.Neutral and not players.LocalPlayer.Neutral
         and player.Team and player.Team == players.LocalPlayer.Team
     if ally and esplib.style.team then return end
     data.profile = ally and not window and teammates or esplib
     local style = data.profile.style
-    if not style.enabled then return end
+    if not style.enabled or style.alpha==0 then return end
     local humanoid = model and instance:FindFirstChildOfClass("Humanoid")
     if humanoid and humanoid.Health <= 0 and not style.dead then return end
     local root = instance
@@ -499,11 +543,11 @@ local function render(instance, data)
         root = instance:FindFirstChild("HumanoidRootPart") or instance.PrimaryPart or instance:FindFirstChildWhichIsA("BasePart")
     end
     if not root then return end
-    if style.visibleOnly and #camera:GetPartsObscuringTarget({root.Position},{instance,players.LocalPlayer.Character})>0 then return end
     local studs = (camera.CFrame.Position - root.Position).Magnitude
     if style.range > 0 and studs > style.range then return end
     local low, high, visible = get_bounding_box(instance, data.profile)
     if not visible then return end
+    if style.visibleOnly and #camera:GetPartsObscuringTarget({root.Position},{instance,players.LocalPlayer.Character})>0 then return end
     drawOverlay(instance,data,player,humanoid,root,studs,low,high)
 end
 
@@ -526,9 +570,7 @@ function espfunctions.update(currentCamera)
             data.lit = false
             render(instance, data)
             if data.icon then data.icon.Visible=data.iconFrame==data.frame end
-            for _, entry in pairs(data.objects) do
-                if entry.frame ~= data.frame then entry.object.Visible = false end
-            end
+            sweep(data)
             if not data.lit then clearChams(data) end
         end
     end
@@ -762,12 +804,16 @@ local function mountPreview()
         drawOverlay(char,data,player,humanoid,nil,127,a,b)
     end
 
+    local elapsedFrame,wasVisible=0,false
     ui:connection(run_service.RenderStepped,function(dt)
-        data.frame += 1
-        if window.opened and preview.enabled and window.panel.Enabled then update(dt) end
-        for _,entry in pairs(data.objects) do
-            if entry.frame ~= data.frame then entry.object.Visible=false end
-        end
+        local visible=window.opened and preview.enabled and window.panel.Enabled
+        if not visible and not wasVisible then return end
+        elapsedFrame+=dt
+        if visible and not drag and elapsedFrame<1/30 then return end
+        data.frame+=1
+        if visible then update(elapsedFrame) end
+        elapsedFrame,wasVisible=0,visible
+        sweep(data)
     end)
     function preview.show(value)
         preview.enabled = value
@@ -785,7 +831,7 @@ local previewPanel, iconLayer
 function espfunctions.show_settings()
     if window then window.set_menu_visibility(true); return window end
     ui = options.atlanta or assert(loadstring(game:HttpGet(
-        "https://raw.githubusercontent.com/eduardonash/esp-lib.lua/85e0885b02d6c69d282260e04f9fc8dd82323943/atlanta-ui.lua"
+        "https://raw.githubusercontent.com/eduardonash/esp-lib.lua/4110cd77ee604626e9181b9d04ea233536890c41/atlanta-ui.lua"
     )))()
     local view = workspace.CurrentCamera.ViewportSize
     local side=math.clamp(math.min(view.X-32,view.Y-90),350,650)
@@ -805,6 +851,7 @@ function espfunctions.show_settings()
     watermark.set_visible(false)
     local frames, start = 0, os.clock()
     ui:connection(run_service.RenderStepped, function()
+        if not perf.enabled then return end
         frames += 1
         local elapsed = os.clock()-start
         if elapsed >= 1 then
@@ -949,6 +996,7 @@ function espfunctions.show_settings()
         swatch(toggle("rim","Rim Light"),"accent","Rim Color")
         slide("rimStrength","Rim Strength (%)",0,100)
         toggle("accessories","Include Accessories")
+        toggle("adaptive","Adaptive Chams")
         swatch(toggle("skeleton","Skeleton"),"boneColor","Skeleton Color")
         toggle("boneOutline","Skeleton Outline")
         slide("boneWidth","Bone Thickness",1,4)
@@ -1006,7 +1054,7 @@ function espfunctions.show_settings()
         appearance:toggle({name="R6 Preview",flag="overlay_preview",default=true,enabled=true,callback=previewPanel.show})
     end
     section:toggle({name="Show FPS and Ping",flag="overlay_watermark",
-        callback=function(on) perf.enabled=on; watermark.set_visible(on) end})
+        callback=function(on) frames,start=0,os.clock(); perf.enabled=on; watermark.set_visible(on) end})
     section:slider({name="Control Size",flag="overlay_control_size",
         min=12,max=15,interval=1,default=13,callback=function(level) ui:set_ui_size(level) end})
     section:button_holder({})
