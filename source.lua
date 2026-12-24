@@ -381,7 +381,8 @@ local function chams(instance,data,style,height)
     end
 end
 
--- Sample the animated limb side of each joint. R6 has no elbows or knees.
+-- R6 limbs are rigid blocks. Bend the guide lines inside each block and
+-- separate overlapping sides slightly in profile, without changing the rig.
 local function skeleton(model,data,style)
     local function project(point)
         if data.project then return data.project(point) end
@@ -389,51 +390,75 @@ local function skeleton(model,data,style)
         if p.Z>0 then return vec(p.X,p.Y)+data.profile.offset end
     end
     local cache=bodycache[model]
-    local function joint(name,limb,y)
-        local part=cache and cache.byName[limb] or model:FindFirstChild(limb)
-        if not part or not part:IsA("BasePart") then return end
+    local function get(name)
+        local p=cache and cache.byName[name] or model:FindFirstChild(name)
+        if p and p:IsA("BasePart") then return p end
+    end
+    local torso=get("UpperTorso")
+    local r15=torso~=nil
+    torso=torso or get("Torso")
+    if not torso then return end
+    local eye=data.eye or camera.CFrame.Position
+    local view=eye-torso.Position
+    local sideAmount=math.abs(torso.CFrame.RightVector:Dot(view))/math.max(view.Magnitude,0.01)
+    local spread=sideAmount*sideAmount*0.095
+    local function point(part,y,z)
+        if not part then return end
+        return project(part.CFrame*Vector3.new(0,y*part.Size.Y,z*part.Size.Z))
+    end
+    local function joint(name,part,y)
+        if not part then return end
         local attachment=cache and cache.joints[part]
         if attachment==nil then
             attachment=part:FindFirstChild(name.."RigAttachment") or false
             if cache then cache.joints[part]=attachment end
         end
         if attachment and attachment:IsA("Attachment") then return project(attachment.WorldPosition) end
-        return project(part.CFrame:PointToWorldSpace(Vector3.new(0,y*part.Size.Y,0)))
+        return point(part,y,0)
     end
     local function bone(key,a,b)
         if not a or not b then return end
         if style.boneOutline then line(data,"shadow"..key,a,b,black,style.boneWidth+2,4) end
         line(data,"bone"..key,a,b,style.boneColor,style.boneWidth,5)
     end
-    local function midpoint(a,b)
-        if a and b then return (a+b)/2 end
-    end
-    local r15=model:FindFirstChild("UpperTorso")~=nil
-    local shoulders,hips={},{}
+    local chest=point(torso,0.29,-0.08)
+    local waist=point(torso,-0.18,0.09)
+    local pelvis=point(r15 and get("LowerTorso") or torso,r15 and -0.22 or -0.46,0.04)
+    bone("neck",point(get("Head"),0.08,-0.06),chest)
+    bone("spine",chest,waist)
+    bone("lumbar",waist,pelvis)
     for i,side in ipairs({"Left","Right"}) do
-        local arm=r15 and side.."UpperArm" or side.." Arm"
-        local leg=r15 and side.."UpperLeg" or side.." Leg"
-        local shoulder=joint(side.."Shoulder",arm,0.35)
-        local hip=joint(side.."Hip",leg,0.48)
-        shoulders[i],hips[i]=shoulder,hip
+        local shoulder,elbow,wrist,hand,hip,knee,ankle,toe
         if r15 then
-            local elbow=joint(side.."Elbow",side.."LowerArm",0.48)
-            local knee=joint(side.."Knee",side.."LowerLeg",0.48)
-            bone(side.."arm",shoulder,elbow)
-            bone(side.."forearm",elbow,joint("",side.."Hand",-0.25))
-            bone(side.."thigh",hip,knee)
-            bone(side.."shin",knee,joint("",side.."Foot",0))
+            local palm,foot=get(side.."Hand"),get(side.."Foot")
+            shoulder=joint(side.."Shoulder",get(side.."UpperArm"),0.35)
+            elbow=joint(side.."Elbow",get(side.."LowerArm"),0.48)
+            wrist=joint(side.."Wrist",palm,0.45)
+            hand=point(palm,-0.36,0)
+            hip=joint(side.."Hip",get(side.."UpperLeg"),0.48)
+            knee=joint(side.."Knee",get(side.."LowerLeg"),0.48)
+            ankle=joint(side.."Ankle",foot,0.35)
+            toe=point(foot,-0.28,-0.42)
         else
-            bone(side.."arm",shoulder,joint("",arm,-0.48))
-            bone(side.."leg",hip,joint("",leg,-0.48))
+            local arm,leg=get(side.." Arm"),get(side.." Leg")
+            local bias=i==1 and -spread or spread
+            shoulder=point(arm,0.36,0.04+bias)
+            elbow=point(arm,-0.03,0.24+bias)
+            wrist=point(arm,-0.46,-0.21+bias)
+            hip=point(leg,0.46,0.07+bias)
+            knee=point(leg,0,-0.18+bias)
+            ankle=point(leg,-0.41,0.12+bias)
+            toe=point(leg,-0.47,-0.36+bias)
         end
+        bone(side.."clavicle",chest,shoulder)
+        bone(side.."arm",shoulder,elbow)
+        bone(side.."forearm",elbow,wrist)
+        bone(side.."hand",wrist,hand)
+        bone(side.."hip",pelvis,hip)
+        bone(side.."thigh",hip,knee)
+        bone(side.."shin",knee,ankle)
+        bone(side.."foot",ankle,toe)
     end
-    local chest=midpoint(shoulders[1],shoulders[2]) or joint("",r15 and "UpperTorso" or "Torso",0.3)
-    local pelvis=midpoint(hips[1],hips[2]) or joint("",r15 and "LowerTorso" or "Torso",-0.45)
-    bone("neck",joint("","Head",0.12),chest)
-    bone("shoulders",shoulders[1],shoulders[2])
-    bone("spine",chest,pelvis)
-    bone("hips",hips[1],hips[2])
 end
 
 local function drawOverlay(instance,data,player,humanoid,root,studs,low,high)
@@ -611,7 +636,9 @@ local function mountPreview()
         health.Text=preview.animate and "Freeze HP" or "Animate HP"
     end)
     ui:connection(reset.Activated,function()
-        angle,preview.rotate=math.pi,false
+        local side=reset.Text=="Side"
+        angle,preview.rotate=side and math.pi/2 or math.pi,false
+        reset.Text=side and "Front" or "Side"
         spin.Text="Rotate"
     end)
     local function place(x,y)
@@ -744,6 +771,7 @@ local function mountPreview()
         local radius = focal*math.max(extent.Y/fitY,extent.X/fitX)+extent.Z/2
         local cf = CFrame.Angles(0,angle,0)*CFrame.new(0,0,radius)
         cam.CFrame = cf
+        data.eye=cf.Position
         if not style.enabled then
             for _,layerView in ipairs({body,tint,rim}) do layerView.Position=UDim2.fromScale(0.5,0.5) end
         end
