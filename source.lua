@@ -381,8 +381,7 @@ local function chams(instance,data,style,height)
     end
 end
 
--- R6 limbs are rigid blocks. Bend the guide lines inside each block and
--- separate overlapping sides slightly in profile, without changing the rig.
+-- R6 uses a straight axis per limb, with slight separation in profile.
 local function skeleton(model,data,style)
     local function project(point)
         if data.project then return data.project(point) end
@@ -421,12 +420,10 @@ local function skeleton(model,data,style)
         if style.boneOutline then line(data,"shadow"..key,a,b,black,style.boneWidth+2,4) end
         line(data,"bone"..key,a,b,style.boneColor,style.boneWidth,5)
     end
-    local chest=point(torso,0.29,-0.08)
-    local waist=point(torso,-0.18,0.09)
-    local pelvis=point(r15 and get("LowerTorso") or torso,r15 and -0.22 or -0.46,0.04)
-    bone("neck",point(get("Head"),0.08,-0.06),chest)
-    bone("spine",chest,waist)
-    bone("lumbar",waist,pelvis)
+    local chest=point(torso,0.29,0)
+    local pelvis=point(r15 and get("LowerTorso") or torso,r15 and -0.22 or -0.46,0)
+    bone("neck",point(get("Head"),0.08,0),chest)
+    bone("spine",chest,pelvis)
     for i,side in ipairs({"Left","Right"}) do
         local shoulder,elbow,wrist,hand,hip,knee,ankle,toe
         if r15 then
@@ -442,13 +439,13 @@ local function skeleton(model,data,style)
         else
             local arm,leg=get(side.." Arm"),get(side.." Leg")
             local bias=i==1 and -spread or spread
-            shoulder=point(arm,0.36,0.04+bias)
-            elbow=point(arm,-0.03,0.24+bias)
-            wrist=point(arm,-0.46,-0.21+bias)
-            hip=point(leg,0.46,0.07+bias)
-            knee=point(leg,0,-0.18+bias)
-            ankle=point(leg,-0.41,0.12+bias)
-            toe=point(leg,-0.47,-0.36+bias)
+            shoulder=point(arm,0.36,bias)
+            hip=point(leg,0.46,bias)
+            bone(side.."clavicle",chest,shoulder)
+            bone(side.."arm",shoulder,point(arm,-0.46,bias))
+            bone(side.."hip",pelvis,hip)
+            bone(side.."leg",hip,point(leg,-0.47,bias))
+            continue
         end
         bone(side.."clavicle",chest,shoulder)
         bone(side.."arm",shoulder,elbow)
