@@ -293,13 +293,13 @@ end
 -- Baked palettes use the existing fill and rim. No extra geometry or lights.
 local finishes={
     ["Pearl Glow"]={
-        material=Enum.Material.SmoothPlastic,reflectance=0.22,
-        head=rgb(204,184,255),body=rgb(166,139,255),limb=rgb(180,157,255),
-        leg=rgb(145,121,245),rim=rgb(248,224,255)
+        material=Enum.Material.Neon,reflectance=0,glow=rgb(164,109,255),
+        head=rgb(157,136,235),body=rgb(120,103,200),limb=rgb(131,112,218),
+        leg=rgb(112,94,194),rim=rgb(248,224,255)
     },
     ["Liquid Sky"]={
-        material=Enum.Material.Ice,reflectance=0.14,
-        head=rgb(102,241,255),body=rgb(5,140,255),limb=rgb(31,195,255),
+        material=Enum.Material.Neon,reflectance=0,glow=rgb(0,166,255),
+        head=rgb(68,173,236),body=rgb(5,91,212),limb=rgb(24,122,225),
         leg=rgb(12,69,188),rim=rgb(196,255,255)
     }
 }
@@ -335,7 +335,23 @@ local function bakeSky()
 end
 
 local skyFaces={Enum.NormalId.Front,Enum.NormalId.Back,Enum.NormalId.Left,Enum.NormalId.Right}
-local function clouds(part,active,opacity)
+local pearlMap,pearlContent,pearlTried
+local function bakePearl()
+    local pixels=buffer.create(96*96*4)
+    for y=0,95 do
+        for x=0,95 do
+            local u,v=x/95,y/95
+            local edge=math.min(u,1-u,v,1-v)
+            local strip=math.exp(-((v-0.055)/0.034)^2-((u-0.35)/0.32)^4)
+            local shine=math.min(1,0.82*math.exp(-edge*35)+strip+0.24*math.exp(-v*5))
+            buffer.writeu32(pixels,(y*96+x)*4,16777215+round(shine*255)*16777216)
+        end
+    end
+    pearlMap=game:GetService("AssetService"):CreateEditableImage({Size=vec(96,96)})
+    pearlMap:WritePixelsBuffer(Vector2.zero,vec(96,96),pixels)
+    return Content.fromObject(pearlMap)
+end
+local function surfaceMap(part,active,opacity,pearl)
     local first=part:FindFirstChild("SkyMist")
     if not active then
         if first then
@@ -345,17 +361,22 @@ local function clouds(part,active,opacity)
         end
         return
     end
-    if not skyAttempted then
+    if pearl and not pearlTried then
+        pearlTried=true
+        local ok,content=pcall(bakePearl)
+        if ok then pearlContent=content end
+    elseif not pearl and not skyAttempted then
         skyAttempted=true
         local ok,content=pcall(bakeSky)
         if ok then skyContent=content end
     end
-    if not skyContent then return end
-    local fade=1-opacity*(part.Name=="Head" and 0.62 or part.Name:find("Leg") and 0.44 or 1)
+    local content=if pearl then pearlContent else skyContent
+    if not content then return end
+    local fade=1-opacity*(pearl and 0.92 or part.Name=="Head" and 0.62 or part.Name:find("Leg") and 0.44 or 1)
     if first then
-        if math.abs(first.Transparency-fade)>0.001 then
+        if math.abs(first.Transparency-fade)>0.001 or first.TextureContent~=content then
             for _,v in ipairs(part:GetChildren()) do
-                if v.Name=="SkyMist" then v.Transparency=fade end
+                if v.Name=="SkyMist" then v.Transparency=fade; v.TextureContent=content end
             end
         end
         return
@@ -365,10 +386,45 @@ local function clouds(part,active,opacity)
         local decal=Instance.new("Decal")
         decal.Name="SkyMist"
         decal.Face=face
-        decal.TextureContent=skyContent
+        decal.TextureContent=content
         decal.Transparency=fade
         decal.Parent=part
     end
+end
+
+-- Shared soft edge for the preview and nearby bodies. No global bloom changes.
+local glowMap,glowContent,glowTried
+local function glowTexture()
+    if glowTried then return glowContent end
+    glowTried=true
+    local ok,result=pcall(function()
+        local n=96
+        local pixels=buffer.create(n*n*4)
+        for y=0,n-1 do
+            for x=0,n-1 do
+                local dx=math.max(0,math.abs(x-47.5)-21)
+                local dy=math.max(0,math.abs(y-47.5)-21)
+                local d=math.sqrt(dx*dx+dy*dy)
+                local a=math.exp(-d*d/145)
+                buffer.writeu32(pixels,(y*n+x)*4,16777215+round(a*255)*16777216)
+            end
+        end
+        glowMap=game:GetService("AssetService"):CreateEditableImage({Size=vec(n,n)})
+        glowMap:WritePixelsBuffer(Vector2.zero,vec(n,n),pixels)
+        return Content.fromObject(glowMap)
+    end)
+    if ok then glowContent=result end
+    return glowContent
+end
+local function glowLabel(parent)
+    local content=glowTexture()
+    if not content then return end
+    local label=Instance.new("ImageLabel")
+    label.BackgroundTransparency=1
+    label.ImageContent=content
+    label.Size=UDim2.fromScale(1,1)
+    label.Parent=parent
+    return label
 end
 
 local function finish(style,name,detail)
@@ -406,9 +462,8 @@ local function chams(instance,data,style,height)
     data.detail=not fast or height>(data.detail and 62 or 74)
     data.hats=not fast or height>(data.hats and 38 or 48)
     local preset=finishes[style.material]
-    local sky=style.material=="Liquid Sky"
     local edge=preset and preset.rim or style.accent
-    local rimAlpha=math.min(1,style.rimStrength/100*(sky and 1.35 or 1))*style.alpha/100
+    local rimAlpha=math.min(1,style.rimStrength/100*(preset and 1.35 or 1))*style.alpha/100
     local alpha=style.alpha*style.opacity/10000
     local eye=camera.CFrame.Position
     local pixel=2*math.tan(math.rad(camera.FieldOfView)*0.5)/math.max(1,camera.ViewportSize.Y)
@@ -439,22 +494,51 @@ local function chams(instance,data,style,height)
             mesh.detail=data.detail
             fill.Material,fill.Color,fill.Reflectance=finish(style,part.Name,data.detail)
             fill.Transparency=1-alpha
-            clouds(fill,sky and data.detail and part.Name~="Handle",alpha)
+            surfaceMap(fill,preset and data.detail and part.Name~="Handle",alpha,style.material=="Pearl Glow")
+        end
+        -- Only one soft halo per nearby character, depth tested with the scene.
+        if preset and data.detail and style.rim and rimAlpha>0 and (part.Name=="Torso" or part.Name=="UpperTorso") then
+            if not mesh.halo and glowTexture() then
+                local gui=Instance.new("BillboardGui")
+                gui.Name="SoftRim"
+                gui.Adornee=fill
+                gui.Size=UDim2.fromScale(6.4,8.2)
+                gui.StudsOffsetWorldSpace=Vector3.new(0,-0.45,0)
+                gui.LightInfluence=0
+                gui.AlwaysOnTop=false
+                mesh.halo=glowLabel(gui)
+                gui.Parent=fill
+            end
+            if mesh.halo and (mesh.glow~=preset or mesh.strength~=rimAlpha) then
+                mesh.glow,mesh.strength=preset,rimAlpha
+                mesh.halo.ImageColor3=preset.glow
+                mesh.halo.ImageTransparency=1-0.34*rimAlpha
+            end
+        elseif mesh.halo then
+            mesh.halo.Parent:Destroy()
+            mesh.halo,mesh.glow=nil,nil
         end
         if data.detail and style.rim and style.rimStrength>0 then
             if not mesh.rim then
                 mesh.rim=fill:Clone()
-                clouds(mesh.rim,false,0)
-                mesh.rim.Material=Enum.Material.SmoothPlastic
+                local duplicate=mesh.rim:FindFirstChild("SoftRim")
+                if duplicate then duplicate:Destroy() end
+                surfaceMap(mesh.rim,false,0)
+                mesh.rim.Material=preset and Enum.Material.Neon or Enum.Material.SmoothPlastic
                 mesh.rim.Reflectance=0
                 mesh.rim.Parent=data.shell
             end
-            if not moved and not resized and mesh.eye==eye and mesh.pixel==pixel and mesh.edge==edge and mesh.edgeAlpha==rimAlpha then continue end
+            if mesh.rimPreset~=preset then
+                mesh.rimPreset=preset
+                mesh.rim.Material=preset and Enum.Material.Neon or Enum.Material.SmoothPlastic
+                mesh.scale=nil
+            end
+            if mesh.scale and not moved and not resized and mesh.eye==eye and mesh.pixel==pixel and mesh.edge==edge and mesh.edgeAlpha==rimAlpha then continue end
             mesh.eye,mesh.pixel=eye,pixel
             local ray=cf.Position-eye
             local depth=math.max(0.1,ray.Magnitude)
             local shift=1+mesh.radius*1.15/depth
-            local scale=shift*(1.018+math.clamp(pixel*depth*(sky and 2.6 or 1.8)/mesh.radius,0.025,0.19))
+            local scale=shift*(1.018+math.clamp(pixel*depth*(preset and 2.7 or 1.8)/mesh.radius,0.025,0.19))
             if resized or not mesh.scale or math.abs(scale-mesh.scale)>0.002 then
                 expand(mesh.rim,part,scale)
                 mesh.scale=scale
@@ -785,6 +869,7 @@ local function mountPreview()
         v.Parent = scene
         return v
     end
+    local halos={}
     local rim = layer("Outline",1,1.035)
     local body = layer("Avatar",2,1)
     local tint = layer("Highlight",3,1)
@@ -875,15 +960,33 @@ local function mountPreview()
         local opacity=style.alpha*style.opacity/10000
         tint.ImageTransparency=1-opacity
         local sky=style.material=="Liquid Sky"
-        rim.ImageTransparency=1-math.min(1,style.rimStrength/100*(sky and 1.35 or 1))*style.alpha/100
+        rim.ImageTransparency=1-math.min(1,style.rimStrength/100*(preset and 1.35 or 1))*style.alpha/100
         if preview.material~=style.material or preview.color~=style.tint or preview.accent~=style.accent then
             preview.color,preview.accent=style.tint,style.accent
             preview.material=style.material
-            local scale=sky and 1.055 or 1.035
+            local scale=preset and 1.055 or 1.035
+            tint.Ambient=rgb(205,205,205)
+            tint.ImageColor3=sky and rgb(230,230,255) or preset and rgb(224,220,255) or white
+            rim.Ambient=preset and white or rgb(205,205,205)
+            if preset and not halos[1] and glowTexture() then
+                for i=1,6 do
+                    local halo=glowLabel(scene)
+                    halo.ZIndex=21
+                    halo.AnchorPoint=vec(0.5,0.5)
+                    halos[i]=halo
+                end
+            end
             rim.Size=UDim2.fromScale(scale,scale)
             for _,p in ipairs(mask:GetChildren()) do
                 p.Material,p.Color,p.Reflectance=finish(style,p.Name,true)
-                clouds(p,sky,1)
+                surfaceMap(p,preset,1,not sky)
+            end
+        end
+        for _,halo in ipairs(halos) do
+            halo.Visible=lit and style.rim and preset~=nil
+            if preset then
+                halo.ImageColor3=preset.glow
+                halo.ImageTransparency=1-0.59*(1-rim.ImageTransparency)
             end
         end
         if not style.enabled then return end
@@ -892,10 +995,20 @@ local function mountPreview()
         data.clipStart, data.clipEnd = start+vec(4,4), start+area-vec(4,4)
         local center = start + area/2
         local low, high = vec(1e6,1e6),vec(-1e6,-1e6)
-        for _, point in ipairs(points) do
+        local lo,hi
+        for i, point in ipairs(points) do
             local p = cf:PointToObjectSpace(point)
             local pixel = vec(p.X,-p.Y)*(focal/-p.Z)
             low, high = low:Min(pixel), high:Max(pixel)
+            if preset and rim.Visible and halos[1] then
+                if i%8==1 then lo,hi=pixel,pixel end
+                lo,hi=lo:Min(pixel),hi:Max(pixel)
+                if i%8==0 then
+                    local halo=halos[i/8]
+                    halo.Size=UDim2.fromOffset((hi.X-lo.X)*1.45+26,(hi.Y-lo.Y)*1.45+26)
+                    halo.Position=UDim2.new(0.5,(hi.X+lo.X)/2,0.5,(hi.Y+lo.Y)/2)
+                end
+            end
         end
         local margin = (high-low)*(padding-1)*0.5
         local half = area/2
@@ -911,6 +1024,9 @@ local function mountPreview()
         local shift = vec(round(dx),round(dy))
         for _,layerView in ipairs({body,tint,rim}) do
             layerView.Position = UDim2.new(0.5,shift.X,0.5,shift.Y)
+        end
+        if preset and rim.Visible then
+            for _,halo in ipairs(halos) do halo.Position+=UDim2.fromOffset(shift.X,shift.Y) end
         end
         local offset = base + shift
         local a,b = low-margin+offset, high+margin+offset
@@ -1215,6 +1331,10 @@ function espfunctions.unload()
 
     if renderKey then run_service:UnbindFromRenderStep(renderKey); renderKey = nil end
     for instance in pairs(espinstances) do espfunctions.remove(instance) end
+    if pearlMap then pearlMap:Destroy() end
+    pearlMap,pearlContent,pearlTried=nil,nil,nil
+    if glowMap then glowMap:Destroy() end
+    glowMap,glowContent,glowTried=nil,nil,nil
     if skyImage then skyImage:Destroy() end
     skyImage,skyContent,skyAttempted=nil,nil,nil
 end
