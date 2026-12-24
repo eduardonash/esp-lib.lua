@@ -2246,7 +2246,21 @@ end
                 BorderSizePixel = 0;
             });
 
-            local RainbowToggle = setmetatable(cfg, library):toggle({name = "Rainbow", flag = cfg.flag .. "_RAINBOW_FLAG"})
+            local rainbowConnection
+            local RainbowToggle = setmetatable(cfg, library):toggle({
+                name="Rainbow",flag=cfg.flag .. "_RAINBOW_FLAG",
+                callback=function(enabled)
+                    if rainbowConnection then rainbowConnection:Disconnect(); rainbowConnection=nil end
+                    if enabled then
+                        rainbowConnection=game:GetService("RunService").Heartbeat:Connect(function()
+                            cfg.set(hsv(math.abs(math.sin(tick())),s,v),a)
+                        end)
+                    end
+                end
+            })
+            cfg.holder.Destroying:Connect(function()
+                if rainbowConnection then rainbowConnection:Disconnect() end
+            end)
 
             cfg.holder = library:create( "Frame" , {
                 Parent = colorpicker_holder;
@@ -2641,19 +2655,6 @@ end
         library:connection(uis.InputChanged, function(input)
             if (dragging_sat or dragging_hue or dragging_alpha) and input.UserInputType == Enum.UserInputType.MouseMovement then
                 cfg.update_color()
-            end
-        end)
-
-        task.spawn(function()
-            while not library.closed do
-                task.wait()
-                if flags[cfg.flag .. "_RAINBOW_FLAG"] then
-                    cfg.set(
-                        hsv(math.abs(math.sin(tick())),
-                        s,
-                        v
-                    ), a)
-                end
             end
         end)
 
