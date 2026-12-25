@@ -255,7 +255,11 @@ end
 
 -- Only local, non-interactive geometry is parented to the camera.
 local function surface(part)
-    local copy = part.Archivable and part:Clone()
+    local original=part.Archivable
+    if not original then part.Archivable=true end
+    local ok,copy=pcall(part.Clone,part)
+    if not original then part.Archivable=false end
+    if not ok then return end
     if not copy then return end
     for _,child in ipairs(copy:GetChildren()) do
         if child:IsA("SpecialMesh") then
@@ -352,6 +356,8 @@ local function bakePearl()
     return Content.fromObject(pearlMap)
 end
 local function surfaceMap(part,active,opacity,pearl)
+    -- Face decals do not wrap a rounded head and leave a hard seam.
+    if part.Name=="Head" then return end
     local first=part:FindFirstChild("SkyMist")
     if not active then
         if first then
@@ -372,7 +378,7 @@ local function surfaceMap(part,active,opacity,pearl)
     end
     local content=if pearl then pearlContent else skyContent
     if not content then return end
-    local fade=1-opacity*(pearl and 0.92 or part.Name=="Head" and 0.62 or part.Name:find("Leg") and 0.44 or 1)
+    local fade=1-opacity*(pearl and 0.92 or part.Name:find("Leg") and 0.44 or 1)
     if first then
         if math.abs(first.Transparency-fade)>0.001 or first.TextureContent~=content then
             for _,v in ipairs(part:GetChildren()) do
@@ -382,7 +388,6 @@ local function surfaceMap(part,active,opacity,pearl)
         return
     end
     for _,face in ipairs(skyFaces) do
-        if part.Name=="Head" and face~=Enum.NormalId.Front then continue end
         local decal=Instance.new("Decal")
         decal.Name="SkyMist"
         decal.Face=face
@@ -427,14 +432,13 @@ local function glowLabel(parent)
     return label
 end
 
-local function finish(style,name,detail)
+local function finish(style,name)
     local preset=finishes[style.material]
     if preset then
         local color=preset.body
         if name=="Head" or name=="Handle" then color=preset.head
         elseif name:find("Leg") or name:find("Foot") then color=preset.leg
         elseif name:find("Arm") or name:find("Hand") then color=preset.limb end
-        if detail==false then return Enum.Material.SmoothPlastic,color,0 end
         return preset.material,color,preset.reflectance
     end
     if style.material~="Satin" then return Enum.Material[style.material],style.tint,0 end
@@ -460,8 +464,8 @@ local function chams(instance,data,style,height)
     -- Hysteresis prevents repeated cloning at detail boundaries.
     local fast=style.adaptive
     data.detail=not fast or height>(data.detail and 62 or 74)
-    data.hats=not fast or height>(data.hats and 38 or 48)
     local preset=finishes[style.material]
+    data.rims=not fast or height>(data.rims and 24 or 31)
     local edge=preset and preset.rim or style.accent
     local rimAlpha=math.min(1,style.rimStrength/100*(preset and 1.35 or 1))*style.alpha/100
     local alpha=style.alpha*style.opacity/10000
@@ -469,7 +473,7 @@ local function chams(instance,data,style,height)
     local pixel=2*math.tan(math.rad(camera.FieldOfView)*0.5)/math.max(1,camera.ViewportSize.Y)
     for _,part in ipairs(cache.surfaces) do
         if not part.Parent or part.Name=="HumanoidRootPart" or part.Transparency>=1 then continue end
-        if (not style.accessories or not data.hats) and part.Parent:IsA("Accessory") then continue end
+        if not style.accessories and part.Parent:IsA("Accessory") then continue end
         local mesh=data.meshes[part]
         if not mesh then
             local fill=surface(part)
@@ -485,24 +489,29 @@ local function chams(instance,data,style,height)
         if resized then
             mesh.size=part.Size
             mesh.radius=math.max(0.1,mesh.size.Magnitude*0.5)
-            expand(fill,part,1.018)
+            expand(fill,part,part.Name=="Handle" and 1.055 or 1.035)
         end
         local moved=mesh.cf~=cf
-        if moved then mesh.cf=cf; fill.CFrame=cf end
+        -- Bias the shell slightly toward the viewer to cover coplanar surfaces.
+        if moved or mesh.fillEye~=eye then
+            mesh.cf,mesh.fillEye=cf,eye
+            local delta=eye-cf.Position
+            fill.CFrame=cf+delta*(0.025/math.max(delta.Magnitude,1))
+        end
         if mesh.detail~=data.detail or mesh.alpha~=alpha or mesh.color~=style.tint or mesh.material~=style.material or mesh.accent~=style.accent then
             mesh.alpha,mesh.color,mesh.material,mesh.accent=alpha,style.tint,style.material,style.accent
             mesh.detail=data.detail
-            fill.Material,fill.Color,fill.Reflectance=finish(style,part.Name,data.detail)
+            fill.Material,fill.Color,fill.Reflectance=finish(style,part.Name)
             fill.Transparency=1-alpha
             surfaceMap(fill,preset and data.detail and part.Name~="Handle",alpha,style.material=="Pearl Glow")
         end
-        -- Only one soft halo per nearby character, depth tested with the scene.
-        if preset and data.detail and style.rim and rimAlpha>0 and (part.Name=="Torso" or part.Name=="UpperTorso") then
+        -- Only one soft halo per visible character, depth tested with the scene.
+        if preset and style.rim and rimAlpha>0 and (part.Name=="Torso" or part.Name=="UpperTorso") then
             if not mesh.halo and glowTexture() then
                 local gui=Instance.new("BillboardGui")
                 gui.Name="SoftRim"
                 gui.Adornee=fill
-                gui.Size=UDim2.fromScale(6.4,8.2)
+                gui.Size=UDim2.new(6.4,9,8.2,9)
                 gui.StudsOffsetWorldSpace=Vector3.new(0,-0.45,0)
                 gui.LightInfluence=0
                 gui.AlwaysOnTop=false
@@ -512,13 +521,13 @@ local function chams(instance,data,style,height)
             if mesh.halo and (mesh.glow~=preset or mesh.strength~=rimAlpha) then
                 mesh.glow,mesh.strength=preset,rimAlpha
                 mesh.halo.ImageColor3=preset.glow
-                mesh.halo.ImageTransparency=1-0.34*rimAlpha
+                mesh.halo.ImageTransparency=1-0.48*rimAlpha
             end
         elseif mesh.halo then
             mesh.halo.Parent:Destroy()
             mesh.halo,mesh.glow=nil,nil
         end
-        if data.detail and style.rim and style.rimStrength>0 then
+        if data.rims and style.rim and style.rimStrength>0 and (data.detail or part.Name~="Handle") then
             if not mesh.rim then
                 mesh.rim=fill:Clone()
                 local duplicate=mesh.rim:FindFirstChild("SoftRim")
@@ -644,7 +653,7 @@ local function drawOverlay(instance,data,player,humanoid,root,studs,low,high)
     if b.X <= a.X or b.Y <= a.Y then return end
     local x = round((a.X+b.X)/2)
     if data.box and esplib.box.enabled then box(data, a, b) end
-    if data.box and (not style.adaptive or b.Y-a.Y>=12) and style.highlight and not data.sampleHealth and (style.opacity>0 or style.rim and style.rimStrength>0) and style.alpha>0 then
+    if data.box and style.highlight and not data.sampleHealth and (style.opacity>0 or style.rim and style.rimStrength>0) and style.alpha>0 then
         chams(instance,data,style,b.Y-a.Y)
     end
     local hp = esplib.healthbar
@@ -978,7 +987,7 @@ local function mountPreview()
             end
             rim.Size=UDim2.fromScale(scale,scale)
             for _,p in ipairs(mask:GetChildren()) do
-                p.Material,p.Color,p.Reflectance=finish(style,p.Name,true)
+                p.Material,p.Color,p.Reflectance=finish(style,p.Name)
                 surfaceMap(p,preset,1,not sky)
             end
         end
