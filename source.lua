@@ -3689,21 +3689,83 @@ local materialNames = {"ForceField","Glass","Neon","SmoothPlastic"}
 local materials = {}
 for _,name in ipairs(materialNames) do materials[name] = Enum.Material[name] end
 
--- Animate only the native ForceField. Never change the user's saved swatch.
-local breath = {seconds=5, dim=0.15, lift=0.18, fade=0.10, interval=9, duration=3}
-local lastStep, wave, crest = -1, 0, 0
+-- Shared clock and one cached, transparent vein map for both renderers.
+local breath = {seconds=5, dim=.28, lift=.34, fade=.28, interval=9, duration=3, speed=.42}
+local lastStep,wave,phase=-1,0,0
 local function breathingTint(color,transparency)
     local step=math.floor(os.clock()*30)
     if step~=lastStep then
         lastStep=step
         local t=step/30
-        wave=0.5-0.5*math.cos(2*math.pi*t/breath.seconds)
-        local phase=(t%breath.interval)/breath.duration
-        crest=phase<1 and math.sin(math.pi*phase)^2 or 0
+        wave=.5-.5*math.cos(2*math.pi*t/breath.seconds)
+        phase=t%breath.interval
     end
-    local tint=color:Lerp(Color3.new(0,0,0),breath.dim*(1-wave))
-    tint=tint:Lerp(Color3.new(1,1,1),breath.lift*wave+0.10*crest)
-    return tint,transparency+(1-transparency)*breath.fade*(1-wave)*(1-crest)
+    local tint=color:Lerp(Color3.new(),breath.dim*(1-wave))
+    tint=tint:Lerp(Color3.new(1,1,1),breath.lift*wave)
+    return tint,transparency+(1-transparency)*breath.fade*(1-wave)
+end
+
+local veinImage,veinMap
+local function makeVeins()
+    local n=256
+    local pixels=buffer.create(n*n*4)
+    local function bell(x) return math.exp(-x*x) end
+    for x=0,n-1 do
+        local a=2*math.pi*x/n
+        local arc=.24+.095*math.sin(a)+.024*math.sin(3*a+.6)+.006*math.sin(9*a)
+        local fork=arc+.13*math.sin(a-.7)
+        for y=0,n-1 do
+            local v=y/n
+            local b=2*math.pi*v
+            local drift=math.sin(a+.35*math.sin(b)+.12*math.sin(3*b)+.052*math.sin(8*b))
+            local alpha=bell((v-arc)/.0048)+.75*bell((v-fork)/.0038)*bell((x/n-.24)/.11)
+                +bell(drift/.026)*(.5+.5*math.cos(b-2))+.36*bell((v-.72)/.003)
+            buffer.writeu32(pixels,(y*n+x)*4,0xffffff+math.round(255*math.min(alpha,1))*0x1000000)
+        end
+    end
+    veinImage=assert(game:GetService("AssetService"):CreateEditableImage({Size=vec(n,n)}))
+    veinImage:WritePixelsBuffer(Vector2.zero,vec(n,n),pixels)
+    return Content.fromObject(veinImage)
+end
+
+local function animateVeins(state,part,enabled,opacity)
+    if not enabled or phase>=breath.duration then
+        if state.active then
+            for _,tex in ipairs(state.lines) do tex.Transparency=1 end
+            state.active=false
+        end
+        return
+    end
+    if veinMap==false or part.Name=="Handle" or part.Name=="Head" then return end
+    if not veinMap then
+        local ok,map=pcall(makeVeins)
+        veinMap=ok and map or false
+        if not ok then warn("ForceField veins unavailable",map); return end
+    end
+    if not state.lines then
+        state.lines={}
+        local side=part.Name:find("Left") and -1 or part.Name:find("Right") and 1 or 0
+        for _,face in ipairs({Enum.NormalId.Front,Enum.NormalId.Back,Enum.NormalId.Left,Enum.NormalId.Right}) do
+            local tex=Instance.new("Texture")
+            tex.Name="ForceFieldVeins"
+            tex.Face=face
+            tex.TextureContent=veinMap
+            tex.StudsPerTileU,tex.StudsPerTileV=3.5,3.5
+            tex.OffsetStudsU=side*1.4-part.Size.X*.5
+            tex.Transparency=1
+            tex.Parent=part
+            table.insert(state.lines,tex)
+        end
+    end
+    if state.active and state.step==lastStep and state.opacity==opacity then return end
+    state.active,state.step,state.opacity=true,lastStep,opacity
+    local f=math.clamp(math.min(phase,breath.duration-phase)/.8,0,1)
+    local fade=1-.84*opacity*f*f*(3-2*f)
+    local offset=part.Size.Y*.5-1.1+phase*breath.speed
+    for _,tex in ipairs(state.lines) do
+        tex.OffsetStudsV=offset
+        tex.Transparency=fade
+    end
 end
 
 local function chamsAppearance(style)
@@ -3748,7 +3810,7 @@ local function clearChams(data)
     data.shell,data.meshes=nil,nil
 end
 
-local function chams(instance,data,style)
+local function chams(instance,data,style,height)
     local cache=bodycache[instance]
     local material,transparency,reflectance,color=chamsAppearance(style)
     if not cache or transparency>=1 then return end
@@ -3783,6 +3845,7 @@ local function chams(instance,data,style)
             setSurface(fill,material,color,transparency,reflectance)
             mesh.material,mesh.color,mesh.transparency,mesh.reflectance=material,color,transparency,reflectance
         end
+        animateVeins(mesh,fill,material==Enum.Material.ForceField and style.breathing and height>=45,1-transparency)
         conceal(mesh,part)
         if mesh.scan~=cache.nextScan then
             mesh.scan=cache.nextScan
@@ -3883,7 +3946,7 @@ local function drawOverlay(instance,data,player,humanoid,root,studs,low,high)
     local x = round((a.X+b.X)/2)
     if data.box and esplib.box.enabled then box(data, a, b) end
     if data.box and style.highlight and not data.sampleHealth and style.alpha>0 then
-        chams(instance,data,style)
+        chams(instance,data,style,b.Y-a.Y)
     end
     local hp = esplib.healthbar
     if data.healthbar and hp.enabled and (data.sampleHealth or (humanoid and humanoid.MaxHealth > 0)) then
@@ -3956,7 +4019,17 @@ local function drawOverlay(instance,data,player,humanoid,root,studs,low,high)
     end
     local tracer = esplib.tracer
     if data.tracer and tracer.enabled then
-        local start, target = data.origin or origin(esplib), (a+b)/2
+        local start = data.origin or origin(esplib)
+        local head=instance:FindFirstChild("Head")
+        local target=vec(x,a.Y)
+        if head and head:IsA("BasePart") then
+            if data.project then
+                target=data.project(head.Position)
+            else
+                local point=camera:WorldToViewportPoint(head.Position)
+                if point.Z>0 then target=vec(point.X,point.Y)+esplib.offset end
+            end
+        end
         line(data,"lineBack",start,target,tracer.outline,3,1)
         line(data,"line",start,target,tracer.fill,1,2)
     end
@@ -4145,6 +4218,8 @@ local function mountPreview()
         end
     end
     local previewParts=mask:GetChildren()
+    local veinStates={}
+    for _,p in ipairs(previewParts) do veinStates[p]={} end
     mask.Parent=tint
     local face=Instance.new("Decal")
     face.Texture,face.Parent="rbxasset://textures/face.png",head
@@ -4202,6 +4277,9 @@ local function mountPreview()
         if lit and (preview.material~=material or preview.color~=color or preview.transparency~=transparency or preview.reflectance~=reflectance) then
             preview.material,preview.color,preview.transparency,preview.reflectance=material,color,transparency,reflectance
             for _,p in ipairs(previewParts) do setSurface(p,material,color,transparency,reflectance) end
+        end
+        for p,state in pairs(veinStates) do
+            animateVeins(state,p,lit and material==Enum.Material.ForceField and style.breathing,1-transparency)
         end
         local inset = game:GetService("GuiService"):GetGuiInset()
         local start = scene.AbsolutePosition + inset
@@ -4573,6 +4651,7 @@ function espfunctions.show_settings()
     window.set_material = ui.config_flags.esp_Players_material
     window.set_chams_color = ui.config_flags.esp_Players_tint
     window.set_chams_transparency = ui.config_flags.esp_Players_transparency
+    window.set_tracers = ui.config_flags.esp_Players_lines
     window.set_breathing = ui.config_flags.esp_Players_breathing
     window.set_glass_reflectance = ui.config_flags.esp_Players_reflectance
     keyConnection = user_input_service.InputBegan:Connect(function(input, consumed)
@@ -4597,6 +4676,7 @@ function espfunctions.unload()
 
     if renderKey then run_service:UnbindFromRenderStep(renderKey); renderKey = nil end
     for instance in pairs(espinstances) do espfunctions.remove(instance) end
+    if veinImage then veinImage:Destroy(); veinImage=nil; veinMap=nil end
 end
 
 espfunctions.get_bounds = function(instance, currentCamera)
