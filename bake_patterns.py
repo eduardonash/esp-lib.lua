@@ -55,8 +55,8 @@ for name in ['contour','open','rising','double','radial','sweep']:
         for frame in range(N):
             alpha=render(name,np.float32(frame*2*np.pi/N))
             rgba=np.empty((H,W,4),dtype='u1')
-            rgba[:,:,:3]=[250,244,255]
-            rgba[:,:,3]=np.rint(np.minimum(1,alpha)*30)*8
+            rgba[:,:,:3]=255
+            rgba[:,:,3]=np.rint(255*(np.rint(np.minimum(1,alpha)*30)/30)**.6)
             block=zstd.compress(rgba.tobytes(),level=5)
             f.write(struct.pack('<I',len(block)))
             f.write(block)
