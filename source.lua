@@ -3517,7 +3517,7 @@ local style = {
     enabled = true, thickness=1, scale=100, alpha=100, armor=false, skeleton=false, visibleOnly=false, team = false, range = 0, font = "Pixel", stroke = true,
     gap = 4, leading = 2, barGap = 3, width = 2, dynamic = true,
     weapon = false, state = options.showSettings == true, display = false, units = "Meters",
-    material="ForceField", breathing=true, breathIntensity=100, breathSpeed=100, effect="None", effectInterval=9, fieldTint=true,
+    material="ForceField", breathing=true, breathIntensity=100, breathSpeed=100, effect="None", effectInterval=9,
     transparency=0, reflectance=70, accessories=true, boneColor=white, boneWidth=2, boneOutline=true,
     highlight = options.showSettings == true, shade = 0,
     accent = rgb(148,191,255), tint = rgb(230,203,255), weaponColor = white,
@@ -3924,9 +3924,8 @@ local function setSurface(part,material,color,transparency,reflectance)
     part.Transparency = transparency
 end
 
--- Native ForceField remains translucent even at Transparency=0. A faint
--- inset copy follows the actual mesh and the user's opacity, never the pulse.
-local function tintSurface(state,p,enabled,cf)
+-- The menu ViewportFrame needs its own approximation of the world fill.
+local function previewTint(state,p,enabled)
     local core=state.core
     if not enabled then
         if core then core:Destroy() state.core=nil end
@@ -3949,7 +3948,7 @@ local function tintSurface(state,p,enabled,cf)
         state.coreAlpha=p.Transparency
         core.Transparency=1-.17*(1-p.Transparency)
     end
-    core.CFrame=cf or p.CFrame
+    core.CFrame=p.CFrame
     if not core.Parent then core.Parent=p end
 end
 
@@ -3975,7 +3974,7 @@ local function clearChams(data)
     if not data.shell then return end
     for _,mesh in pairs(data.meshes) do releaseSurface(mesh) end
     data.shell:Destroy()
-    data.shell,data.meshes=nil,nil
+    data.shell,data.meshes,data.fieldFill,data.fieldRig=nil,nil,nil,nil
 end
 
 local function chams(instance,data,style,height)
@@ -3984,11 +3983,41 @@ local function chams(instance,data,style,height)
     if not cache or transparency>=1 then return end
     if data.shell and not data.shell.Parent then clearChams(data) end
     if not data.shell then
-        data.shell=Instance.new("Folder")
+        data.shell=Instance.new("Model")
         data.shell.Name="AtlantaChams"
         data.meshes={}
     end
     if data.shell.Parent~=camera then data.shell.Parent=camera end
+    -- One depth-tested fill follows the whole rig without per-limb copies.
+    if material==Enum.Material.ForceField then
+        local fill=data.fieldFill
+        if not fill then
+            -- Roblox excludes translucent surfaces from a plain model's
+            -- highlight pass. Only the local render model needs this stub.
+            local rig=Instance.new("Humanoid")
+            rig.Name="ForceFieldRig"
+            rig.RequiresNeck=false
+            rig.EvaluateStateMachine=false
+            rig.BreakJointsOnDeath=false
+            rig.DisplayDistanceType=Enum.HumanoidDisplayDistanceType.None
+            rig.Parent=data.shell
+            data.fieldRig=rig
+            fill=Instance.new("Highlight")
+            fill.Name="ForceFieldFill"
+            fill.DepthMode=Enum.HighlightDepthMode.Occluded
+            fill.OutlineTransparency=1
+            fill.Adornee=data.shell
+            data.fieldFill=fill
+        end
+        if fill.FillColor~=color then fill.FillColor=color end
+        local alpha=1-.17*(1-transparency)
+        if math.abs(fill.FillTransparency-alpha)>1e-5 then fill.FillTransparency=alpha end
+        if not fill.Parent then fill.Parent=data.shell end
+    elseif data.fieldFill then
+        data.fieldFill:Destroy()
+        data.fieldRig:Destroy()
+        data.fieldFill,data.fieldRig=nil,nil
+    end
     data.lit=true
     for _,part in ipairs(cache.surfaces) do
         if not part.Parent or part.Name=="HumanoidRootPart" or part.Transparency>=1 then continue end
@@ -4015,7 +4044,6 @@ local function chams(instance,data,style,height)
             mesh.material,mesh.color,mesh.transparency,mesh.reflectance=material,color,transparency,reflectance
         end
         local body=part.Parent==instance
-        tintSurface(mesh,fill,body and style.fieldTint and material==Enum.Material.ForceField,cf)
         contour.apply(mesh,fill,body and fade,camera.CFrame.Position,cf)
         conceal(mesh,part)
         if mesh.scan~=cache.nextScan then
@@ -4451,7 +4479,7 @@ local function mountPreview()
             for _,p in ipairs(previewParts) do setSurface(p,material,color,transparency,reflectance) end
         end
         for p,state in pairs(patternStates) do
-            tintSurface(state,p,lit and style.fieldTint and material==Enum.Material.ForceField)
+            previewTint(state,p,lit and material==Enum.Material.ForceField)
             contour.apply(state,p,lit and fade,data.eye)
         end
         local inset = game:GetService("GuiService"):GetGuiInset()
@@ -4702,7 +4730,6 @@ function espfunctions.show_settings()
         local function showMaterialControls(value)
             g.controls.reflectance.set_element_visible(value=="Glass")
             local enabled=value=="ForceField"
-            g.controls.fieldTint.set_element_visible(enabled)
             g.controls.effect.set_element_visible(enabled)
             local active=enabled and style.effect~="None"
             for _,id in ipairs({"breathing","breathIntensity","breathSpeed","effectInterval"}) do
@@ -4734,7 +4761,6 @@ function espfunctions.show_settings()
             default=style.material,callback=selectMaterial})
         slide("transparency","Chams Transparency (%)",0,100)
         slide("reflectance","Glass Reflectance (%)",0,100)
-        toggle("fieldTint","Extra ForceField Tint")
         g.controls.effect=section:dropdown({name="ForceField Effect",flag=flags.."effect",items=contour.names,
             default=style.effect,callback=function(value)
                 style.effect=value
@@ -4802,7 +4828,7 @@ function espfunctions.show_settings()
             values[materialKey]=nil
             values[flags.."reflectance"]=values[flags.."reflectance"] or 70
             values[flags.."breathIntensity"]=values[flags.."breathIntensity"] or 100
-            if values[flags.."fieldTint"]==nil then values[flags.."fieldTint"]=true end
+            values[flags.."fieldTint"]=nil
             values[flags.."effectInterval"]=values[flags.."effectInterval"] or 9
             values[flags.."breathSpeed"]=values[flags.."breathSpeed"] or 100
             setSync(false)
@@ -4855,7 +4881,6 @@ function espfunctions.show_settings()
     window.set_chams_transparency = ui.config_flags.esp_Players_transparency
     window.set_tracers = ui.config_flags.esp_Players_lines
     window.set_breath_intensity = ui.config_flags.esp_Players_breathIntensity
-    window.set_field_tint = ui.config_flags.esp_Players_fieldTint
     window.set_effect_interval = ui.config_flags.esp_Players_effectInterval
     window.set_breath_speed = ui.config_flags.esp_Players_breathSpeed
     window.set_effect = ui.config_flags.esp_Players_effect
