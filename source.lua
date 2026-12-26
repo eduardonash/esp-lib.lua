@@ -3517,7 +3517,7 @@ local style = {
     enabled = true, thickness=1, scale=100, alpha=100, armor=false, skeleton=false, visibleOnly=false, team = false, range = 0, font = "Pixel", stroke = true,
     gap = 4, leading = 2, barGap = 3, width = 2, dynamic = true,
     weapon = false, state = options.showSettings == true, display = false, units = "Meters",
-    material="ForceField", transparency=0, reflectance=70, accessories=true, boneColor=white, boneWidth=2, boneOutline=true,
+    material="ForceField", breathing=true, transparency=0, reflectance=70, accessories=true, boneColor=white, boneWidth=2, boneOutline=true,
     highlight = options.showSettings == true, shade = 0,
     accent = rgb(148,191,255), tint = rgb(230,203,255), weaponColor = white,
     flagColor = white, dead = false, flagSize = 11,
@@ -3689,17 +3689,38 @@ local materialNames = {"ForceField","Glass","Neon","SmoothPlastic"}
 local materials = {}
 for _,name in ipairs(materialNames) do materials[name] = Enum.Material[name] end
 
+-- Animate only the native ForceField. Never change the user's saved swatch.
+local breath = {seconds=5, dim=0.15, lift=0.18, fade=0.10, interval=9, duration=3}
+local lastStep, wave, crest = -1, 0, 0
+local function breathingTint(color,transparency)
+    local step=math.floor(os.clock()*30)
+    if step~=lastStep then
+        lastStep=step
+        local t=step/30
+        wave=0.5-0.5*math.cos(2*math.pi*t/breath.seconds)
+        local phase=(t%breath.interval)/breath.duration
+        crest=phase<1 and math.sin(math.pi*phase)^2 or 0
+    end
+    local tint=color:Lerp(Color3.new(0,0,0),breath.dim*(1-wave))
+    tint=tint:Lerp(Color3.new(1,1,1),breath.lift*wave+0.10*crest)
+    return tint,transparency+(1-transparency)*breath.fade*(1-wave)*(1-crest)
+end
+
 local function chamsAppearance(style)
     local material = materials[style.material] or Enum.Material.SmoothPlastic
     local transparency = 1 - math.clamp(style.alpha/100,0,1) * (1-math.clamp(style.transparency/100,0,1))
     local reflectance = material == Enum.Material.Glass and math.clamp(style.reflectance/100,0,1) or 0
-    return material,transparency,reflectance
+    local tint=style.tint
+    if material==Enum.Material.ForceField and style.breathing then
+        tint,transparency=breathingTint(tint,transparency)
+    end
+    return material,transparency,reflectance,tint
 end
 
 local function setSurface(part,material,color,transparency,reflectance)
-    part.Material = material
+    if part.Material~=material then part.Material=material end
     part.Color = color
-    part.Reflectance = reflectance
+    if part.Reflectance~=reflectance then part.Reflectance=reflectance end
     part.Transparency = transparency
 end
 
@@ -3729,7 +3750,7 @@ end
 
 local function chams(instance,data,style)
     local cache=bodycache[instance]
-    local material,transparency,reflectance=chamsAppearance(style)
+    local material,transparency,reflectance,color=chamsAppearance(style)
     if not cache or transparency>=1 then return end
     if data.shell and not data.shell.Parent then clearChams(data) end
     if not data.shell then
@@ -3758,9 +3779,9 @@ local function chams(instance,data,style)
             fill.Size=mesh.classicHead and Vector3.one*mesh.size.Y*1.23 or mesh.size
         end
         fill.CFrame=part.CFrame
-        if mesh.material~=material or mesh.color~=style.tint or mesh.transparency~=transparency or mesh.reflectance~=reflectance then
-            setSurface(fill,material,style.tint,transparency,reflectance)
-            mesh.material,mesh.color,mesh.transparency,mesh.reflectance=material,style.tint,transparency,reflectance
+        if mesh.material~=material or mesh.color~=color or mesh.transparency~=transparency or mesh.reflectance~=reflectance then
+            setSurface(fill,material,color,transparency,reflectance)
+            mesh.material,mesh.color,mesh.transparency,mesh.reflectance=material,color,transparency,reflectance
         end
         conceal(mesh,part)
         if mesh.scan~=cache.nextScan then
@@ -4171,16 +4192,16 @@ local function mountPreview()
         local cf = CFrame.Angles(0,angle,0)*CFrame.new(0,0,radius)
         cam.CFrame = cf
         data.eye=cf.Position
-        local material,transparency,reflectance=chamsAppearance(style)
+        local material,transparency,reflectance,color=chamsAppearance(style)
         local lit = style.enabled and style.highlight and transparency<1
         body.Visible,tint.Visible = not lit,lit
         if not style.enabled then
             body.Position=UDim2.fromScale(0.5,0.5)
             return
         end
-        if lit and (preview.material~=material or preview.color~=style.tint or preview.transparency~=transparency or preview.reflectance~=reflectance) then
-            preview.material,preview.color,preview.transparency,preview.reflectance=material,style.tint,transparency,reflectance
-            for _,p in ipairs(previewParts) do setSurface(p,material,style.tint,transparency,reflectance) end
+        if lit and (preview.material~=material or preview.color~=color or preview.transparency~=transparency or preview.reflectance~=reflectance) then
+            preview.material,preview.color,preview.transparency,preview.reflectance=material,color,transparency,reflectance
+            for _,p in ipairs(previewParts) do setSurface(p,material,color,transparency,reflectance) end
         end
         local inset = game:GetService("GuiService"):GetGuiInset()
         local start = scene.AbsolutePosition + inset
@@ -4427,6 +4448,7 @@ function espfunctions.show_settings()
             if not materials[value] then return end
             if g.controls.reflectance then
                 g.controls.reflectance.set_element_visible(value=="Glass")
+                g.controls.breathing.set_element_visible(value=="ForceField")
             end
             if value==style.material then return end
             local current=palette[style.material] or palette.SmoothPlastic
@@ -4451,6 +4473,8 @@ function espfunctions.show_settings()
         slide("transparency","Chams Transparency (%)",0,100)
         slide("reflectance","Glass Reflectance (%)",0,100)
         g.controls.reflectance.set_element_visible(style.material=="Glass")
+        toggle("breathing","ForceField Breathing")
+        g.controls.breathing.set_element_visible(style.material=="ForceField")
         toggle("accessories","Include Accessories")
         swatch(toggle("skeleton","Skeleton"),"boneColor","Skeleton Color")
         toggle("boneOutline","Skeleton Outline")
@@ -4549,6 +4573,7 @@ function espfunctions.show_settings()
     window.set_material = ui.config_flags.esp_Players_material
     window.set_chams_color = ui.config_flags.esp_Players_tint
     window.set_chams_transparency = ui.config_flags.esp_Players_transparency
+    window.set_breathing = ui.config_flags.esp_Players_breathing
     window.set_glass_reflectance = ui.config_flags.esp_Players_reflectance
     keyConnection = user_input_service.InputBegan:Connect(function(input, consumed)
         if not consumed and input.KeyCode == Enum.KeyCode.RightShift then
