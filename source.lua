@@ -3517,7 +3517,7 @@ local style = {
     enabled = true, thickness=1, scale=100, alpha=100, armor=false, skeleton=false, visibleOnly=false, team = false, range = 0, font = "Pixel", stroke = true,
     gap = 4, leading = 2, barGap = 3, width = 2, dynamic = true,
     weapon = false, state = options.showSettings == true, display = false, units = "Meters",
-    material="ForceField", breathing=true, breathIntensity=100, breathSpeed=100, effect="None",
+    material="ForceField", breathing=true, breathIntensity=100, breathSpeed=100, effect="None", effectInterval=9, fieldTint=true,
     transparency=0, reflectance=70, accessories=true, boneColor=white, boneWidth=2, boneOutline=true,
     highlight = options.showSettings == true, shade = 0,
     accent = rgb(148,191,255), tint = rgb(230,203,255), weaponColor = white,
@@ -3753,6 +3753,7 @@ local contour=(function()
         end)
     end
     local variant,cycle,previous,last,failed
+    local started,interval,envelope
     local renderPass,worked=0,-1
     local function step() renderPass+=1 end
     local function update(style)
@@ -3771,8 +3772,18 @@ local contour=(function()
             image=assert(assets:CreateEditableImage({Size=pixels}))
             content=Content.fromObject(image)
         end
+        local period=style.effectInterval or 9
+        if not last or period~=interval then started,interval=now,period end
+        envelope=1
+        if period>0 then
+            local elapsed=(now-started)%period
+            local duration=math.min(3,period*.75)
+            local f=clamp(math.min(elapsed,duration-elapsed)/math.min(.65,duration*.4),0,1)
+            envelope=f*f*(3-2*f)
+        end
         cycle=(cycle+(now-previous)*style.breathSpeed/420)%1
         previous=now
+        if envelope==0 and last then return content end
         local frame=floor(cycle*frames)
         if last~=frame then
             local offset=clip.offsets[frame]
@@ -3795,16 +3806,23 @@ local contour=(function()
         end
         if map then
             local strength=style.breathing and style.breathIntensity/100 or 0
-            return 1-(1-alpha)*clamp(1-strength*.33*(1+cos(2*pi*last/frames)),0,1)
+            return 1-(1-alpha)*envelope*clamp(1-strength*.33*(1+cos(2*pi*last/frames)),0,1)
         end
     end
     local function release(state)
         if not state.pattern then return end
         for _,tex in ipairs(state.pattern) do tex:Destroy() end
-        state.pattern,state.fade=nil,nil
+        state.pattern,state.fade,state.cap=nil,nil,nil
     end
-    local function apply(state,p,fade,eye)
+    local function apply(state,p,fade,eye,cf)
         if not fade then release(state) return end
+        if fade>=1 then
+            if state.pattern and state.fade~=1 then
+                for _,tx in ipairs(state.pattern) do tx.Transparency=1 end
+                state.fade=1
+            end
+            return
+        end
         if not state.pattern or state.dim~=p.Size then
             release(state)
             state.dim=p.Size
@@ -3813,9 +3831,19 @@ local contour=(function()
             local region=bind[p.Name]
             local center=region and region[1] or Vector3.zero
             local span=region and region[2]*2 or p.Size
+            state.cx,state.cy=center.X,center.Y
+            state.span=span
+            -- Skip internal end caps. On transparent joints these show
+            -- through the adjoining limb as a second, crossing pattern.
+            local name=p.Name
+            state.top=not region or name=="Head" or name=="Torso" or name=="UpperTorso"
+                or name:find("Arm$") and not name:find("Lower") or name:find("Foot$")
+            state.bottom=not region or name:find("Hand$") or name:find("Foot$")
+                or name:find(" Arm$") or name:find(" Leg$")
             for _,face in ipairs({Enum.NormalId.Right,Enum.NormalId.Top,Enum.NormalId.Front}) do
                 local dir=Vector3.FromNormalId(face)
                 local side,cap=dir.X~=0,dir.Y~=0
+                if cap and not state.top and not state.bottom then continue end
                 local width=side and p.Size.Z or p.Size.X
                 local height=cap and p.Size.Z or p.Size.Y
                 local u=side and span.Z or span.X
@@ -3827,31 +3855,46 @@ local contour=(function()
                 tx.Color3=Color3.new(1.55,1.55,1.55)
                 tx.StudsPerTileU=5*width/u
                 tx.StudsPerTileV=6*height/v
-                tx.OffsetStudsU=-(2.5+(side and 0 or center.X)-u/2)*width/u
-                tx.OffsetStudsV=-(2.5-(cap and 0 or center.Y)-v/2)*height/v
+                -- Texture offsets increase to the right and down. Use the
+                -- same vertical interval on each upright face at a joint.
+                tx.OffsetStudsV=(2.5-center.Y-v/2)*height/v
+                if cap then tx.OffsetStudsU=(2.5+center.X-u/2)*width/u end
                 tx.Transparency=fade
                 tx.Parent=p
                 table.insert(state.pattern,tx)
+                if cap then state.cap=tx end
             end
             state.fade=fade
         elseif abs(state.fade-fade)>.015 then
-            for _,tex in ipairs(state.pattern) do tex.Transparency=fade end
+            for _,tex in ipairs(state.pattern) do
+                if tex~=state.cap or state.capVisible then tex.Transparency=fade end
+            end
             state.fade=fade
         end
         -- Reuse one texture per axis. Avoid a second layer of lines showing
         -- through from the opposite side of a transparent limb.
-        local view=p.CFrame:PointToObjectSpace(eye)
+        local view=(cf or p.CFrame):PointToObjectSpace(eye)
         local right,up,front=view.X>=0,view.Y>=0,view.Z<0
-        if right~=state.right then
+        -- Unfold the visible side from its shared edge with the front/back.
+        -- The front looks down local +Z, so its horizontal axis is -X.
+        local span=state.span
+        if right~=state.right or front~=state.front then
+            local edge=2.5+(front and -1 or 1)*(state.cx+(right and .5 or -.5)*span.X)
+            state.pattern[1].OffsetStudsU=(edge-(right==front and span.Z or 0))*state.dim.Z/span.Z
             state.pattern[1].Face=right and Enum.NormalId.Right or Enum.NormalId.Left
             state.right=right
         end
-        if up~=state.up then
+        if state.cap and up~=state.up then
+            state.capVisible=(up and state.top) or (not up and state.bottom)
+            state.cap.Transparency=state.capVisible and fade or 1
+            local edge=2.5-state.cy+(up and -.5 or .5)*span.Y
+            state.pattern[2].OffsetStudsV=(edge-(up and span.Z or 0))*state.dim.Z/span.Z
             state.pattern[2].Face=up and Enum.NormalId.Top or Enum.NormalId.Bottom
             state.up=up
         end
         if front~=state.front then
-            state.pattern[3].Face=front and Enum.NormalId.Front or Enum.NormalId.Back
+            state.pattern[#state.pattern].OffsetStudsU=(2.5+(front and -state.cx or state.cx)-span.X*.5)*state.dim.X/span.X
+            state.pattern[#state.pattern].Face=front and Enum.NormalId.Front or Enum.NormalId.Back
             state.front=front
         end
     end
@@ -3879,6 +3922,35 @@ local function setSurface(part,material,color,transparency,reflectance)
     part.Color = color
     if part.Reflectance~=reflectance then part.Reflectance=reflectance end
     part.Transparency = transparency
+end
+
+-- Native ForceField remains translucent even at Transparency=0. A faint
+-- inset copy follows the actual mesh and the user's opacity, never the pulse.
+local function tintSurface(state,p,enabled,cf)
+    local core=state.core
+    if not enabled then
+        if core then core:Destroy() state.core=nil end
+        return
+    end
+    if not core then
+        core=p:Clone()
+        for _,child in ipairs(core:GetChildren()) do
+            if not child:IsA("SpecialMesh") then child:Destroy() end
+        end
+        core.Name="ForceFieldTint"
+        core.Material=Enum.Material.SmoothPlastic
+        core.Reflectance=0
+        state.core=core
+        state.coreColor,state.coreSize,state.coreAlpha=nil,nil,nil
+    end
+    if state.coreSize~=p.Size then state.coreSize=p.Size core.Size=p.Size*.985 end
+    if state.coreColor~=p.Color then state.coreColor=p.Color core.Color=p.Color end
+    if state.coreAlpha~=p.Transparency then
+        state.coreAlpha=p.Transparency
+        core.Transparency=1-.17*(1-p.Transparency)
+    end
+    core.CFrame=cf or p.CFrame
+    if not core.Parent then core.Parent=p end
 end
 
 -- Transparent materials must replace the local appearance. Leaving the original
@@ -3936,12 +4008,15 @@ local function chams(instance,data,style,height)
             mesh.size=part.Size
             fill.Size=mesh.classicHead and Vector3.one*mesh.size.Y*1.23 or mesh.size
         end
-        fill.CFrame=part.CFrame
+        local cf=part.CFrame
+        fill.CFrame=cf
         if mesh.material~=material or mesh.color~=color or mesh.transparency~=transparency or mesh.reflectance~=reflectance then
             setSurface(fill,material,color,transparency,reflectance)
             mesh.material,mesh.color,mesh.transparency,mesh.reflectance=material,color,transparency,reflectance
         end
-        contour.apply(mesh,fill,part.Parent==instance and fade,camera.CFrame.Position)
+        local body=part.Parent==instance
+        tintSurface(mesh,fill,body and style.fieldTint and material==Enum.Material.ForceField,cf)
+        contour.apply(mesh,fill,body and fade,camera.CFrame.Position,cf)
         conceal(mesh,part)
         if mesh.scan~=cache.nextScan then
             mesh.scan=cache.nextScan
@@ -4376,6 +4451,7 @@ local function mountPreview()
             for _,p in ipairs(previewParts) do setSurface(p,material,color,transparency,reflectance) end
         end
         for p,state in pairs(patternStates) do
+            tintSurface(state,p,lit and style.fieldTint and material==Enum.Material.ForceField)
             contour.apply(state,p,lit and fade,data.eye)
         end
         local inset = game:GetService("GuiService"):GetGuiInset()
@@ -4626,15 +4702,16 @@ function espfunctions.show_settings()
         local function showMaterialControls(value)
             g.controls.reflectance.set_element_visible(value=="Glass")
             local enabled=value=="ForceField"
+            g.controls.fieldTint.set_element_visible(enabled)
             g.controls.effect.set_element_visible(enabled)
             local active=enabled and style.effect~="None"
-            for _,id in ipairs({"breathing","breathIntensity","breathSpeed"}) do
+            for _,id in ipairs({"breathing","breathIntensity","breathSpeed","effectInterval"}) do
                 g.controls[id].set_element_visible(active)
             end
         end
         local function selectMaterial(value)
             if not materials[value] then return end
-            if g.controls.breathSpeed then showMaterialControls(value) end
+            if g.controls.effectInterval then showMaterialControls(value) end
             if value==style.material then return end
             local current=palette[style.material] or palette.SmoothPlastic
             current.color=(g.saved.tint or style.tint):ToHex()
@@ -4657,14 +4734,16 @@ function espfunctions.show_settings()
             default=style.material,callback=selectMaterial})
         slide("transparency","Chams Transparency (%)",0,100)
         slide("reflectance","Glass Reflectance (%)",0,100)
+        toggle("fieldTint","Extra ForceField Tint")
         g.controls.effect=section:dropdown({name="ForceField Effect",flag=flags.."effect",items=contour.names,
             default=style.effect,callback=function(value)
                 style.effect=value
-                if g.controls.breathSpeed then showMaterialControls(style.material) end
+                if g.controls.effectInterval then showMaterialControls(style.material) end
             end})
         toggle("breathing","Effect Breathing")
         slide("breathIntensity","Breathing Intensity (%)",0,150)
         slide("breathSpeed","Effect Speed (%)",25,300)
+        slide("effectInterval","Effect Interval (s, 0 = Always)",0,30)
         showMaterialControls(style.material)
         toggle("accessories","Include Accessories")
         swatch(toggle("skeleton","Skeleton"),"boneColor","Skeleton Color")
@@ -4723,6 +4802,8 @@ function espfunctions.show_settings()
             values[materialKey]=nil
             values[flags.."reflectance"]=values[flags.."reflectance"] or 70
             values[flags.."breathIntensity"]=values[flags.."breathIntensity"] or 100
+            if values[flags.."fieldTint"]==nil then values[flags.."fieldTint"]=true end
+            values[flags.."effectInterval"]=values[flags.."effectInterval"] or 9
             values[flags.."breathSpeed"]=values[flags.."breathSpeed"] or 100
             setSync(false)
             g.controls.material.set(selected)
@@ -4774,6 +4855,8 @@ function espfunctions.show_settings()
     window.set_chams_transparency = ui.config_flags.esp_Players_transparency
     window.set_tracers = ui.config_flags.esp_Players_lines
     window.set_breath_intensity = ui.config_flags.esp_Players_breathIntensity
+    window.set_field_tint = ui.config_flags.esp_Players_fieldTint
+    window.set_effect_interval = ui.config_flags.esp_Players_effectInterval
     window.set_breath_speed = ui.config_flags.esp_Players_breathSpeed
     window.set_effect = ui.config_flags.esp_Players_effect
     window.set_breathing = ui.config_flags.esp_Players_breathing
