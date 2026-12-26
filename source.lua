@@ -3688,31 +3688,9 @@ end
 
 local contour=(function()
     local V=Vector3.new
-    local pi,abs,sin,cos,floor,exp,clamp=math.pi,math.abs,math.sin,math.cos,math.floor,math.exp,math.clamp
+    local pi,abs,cos,floor,clamp=math.pi,math.abs,math.cos,math.floor,math.clamp
     local assets=game:GetService("AssetService")
     local image,content,closed
-    local grid
-    local function init()
-        if content then return end
-        local seed=718
-        grid=table.create(48^3)
-        for i=1,48^3 do
-            seed=(1664525*seed+1013904223)%4294967296
-            grid[i]=seed/4294967296
-        end
-    end
-    local function noise(a,b,c)
-        local i,j,k=floor(a),floor(b),floor(c)
-        local u,v,w=a-i,b-j,c-k
-        u,v,w=u*u*(3-2*u),v*v*(3-2*v),w*w*(3-2*w)
-        local l=1+((i+24)%47)+48*((j+24)%47)+2304*((k+24)%47)
-        local r=1-u
-        return (1-w)*((1-v)*(r*grid[l]+u*grid[l+1])+v*(r*grid[l+48]+u*grid[l+49]))
-             +w*((1-v)*(r*grid[l+2304]+u*grid[l+2305])+v*(r*grid[l+2352]+u*grid[l+2353]))
-    end
-    local function field(a,b,c)
-        return (8*noise(a,b,c)+4*noise(a*2,b*2,c*2)+2*noise(a*4,b*4,c*4)+noise(a*8,b*8,c*8))/15
-    end
     local bind={}
     local function region(name,x0,x1,y0,y1,depth)
         bind[name]={V((x0+x1)/2,(y0+y1)/2,0),V(x1-x0,y1-y0,depth)*.5}
@@ -3734,114 +3712,75 @@ local contour=(function()
         region(side.."Foot",leg-.5,leg+.5,-3,-2.75,1)
     end
     local names={"None","Contour","Open Contour","Rising Lines","Double Layer","Radial Flow","Light Sweep"}
-    local size,frames=128,101
-    local extent=8
-    local pixels=Vector2.new(size,size)
-    local cache,cycle,previous={},0,0
-    local variant,failed
-    -- All six patterns use periodic lines. Cache their profiles so a new
-    -- frame needs no per-pixel trigonometry or exponential calculations.
-    local profiles={}
-    local function profile(k)
-        if profiles[k] then return profiles[k] end
-        local lut=table.create(2048)
-        for i=0,2047 do
-            local a=sin(i*pi/2048)/k
-            lut[i+1]=exp(-a*a)
+    -- One compressed clip per selected pattern, one decoded frame shared
+    -- by every rig and the menu. The clip is data only, never executed.
+    local clips={}
+    local files={Contour="contour",["Open Contour"]="open",["Rising Lines"]="rising",
+        ["Double Layer"]="double",["Radial Flow"]="radial",["Light Sweep"]="sweep"}
+    local width,height,frames=480,576,101
+    local pixels=Vector2.new(width,height)
+    local encoding=game:GetService("EncodingService")
+    local function fetch(file)
+        local url="https://raw.githubusercontent.com/eduardonash/esp-lib.lua/0336b815ef2aeef73e8190d6223fa458ee426ac9/patterns/"..file..".ff"
+        local bytes=buffer.fromstring(game:HttpGet(url))
+        assert(buffer.readstring(bytes,0,4)=="FF01" and buffer.readu16(bytes,4)==width
+            and buffer.readu16(bytes,6)==height and buffer.readu32(bytes,8)==frames,"Invalid pattern header")
+        local offsets,pos={},12
+        for i=0,frames-1 do
+            local n=buffer.readu32(bytes,pos)
+            assert(n>0 and pos+4+n<=buffer.len(bytes),"Incomplete pattern")
+            offsets[i]=pos+4
+            pos+=4+n
         end
-        profiles[k]=lut
-        return lut
+        assert(pos==buffer.len(bytes),"Unexpected pattern data")
+        return {bytes=bytes,offsets=offsets}
     end
-    local unit=1024/pi
-    -- Project the torso-centred field onto the native surface. Interpolate
-    -- phase before taking thin isolines, so the grid doesn't blur them.
-    local function draw(id,ph)
-        local buf=buffer.create(size*size*4)
-        local ox,oy=.35*sin(ph),.35*cos(ph)
-        local density=id==3 and .6 or id==5 and .8 or id==6 and 1.1 or .9
-        local k=id==3 and .13 or id==2 and .2 or id==5 and .13 or .18
-        local lut,band=profile(k),profile(.3)
-        local a,b,c,d={},{},{},{}
-        for j=0,32 do
-            if j>0 and j%8==0 and j<32 then coroutine.yield() end
-            local y=(4-j*.25)*.86+1.2
-            for i=0,32 do
-                local x=(i*.25-4)*.86
-                if id==4 then
-                    b[i]=field(x*1.5+ox*.5,y*.45+oy*.5,0)*40+3*y-3*ph
-                elseif id==5 then
-                    b[i]=field(x*.8+ox,y*.8+oy,0)*30-2*ph
-                    d[i]=field(x*.8+5-ox,y*.8+5-oy,5)*30+2*ph
-                elseif id==6 then
-                    b[i]=4*math.sqrt(x*x+(y-1.2)^2)+field(x*density+ox,y*density+oy,0)*22-3*ph
-                elseif id==7 then
-                    b[i]=field(x*.9+ox*.4,y*.9+oy*.4,0)*44
-                else
-                    b[i]=field(x*density+ox,y*density+oy,0)*(id==2 and 44 or 24)-(id==2 and 3 or 2)*ph
+    local function request(file)
+        clips[file]=false
+        task.defer(function()
+            for attempt=1,3 do
+                if closed then return end
+                local ok,result=pcall(fetch,file)
+                if closed then return end
+                if ok then clips[file]=result return end
+                if attempt==3 then
+                    warn("ForceField pattern download failed",file,result)
+                    clips[file]={retry=os.clock()+15}
+                    return
                 end
+                task.wait(attempt)
             end
-            if j>0 then
-                for r=0,3 do
-                    local t=(r+.5)*.25
-                    local row=(j-1)*4+r
-                    local sweep=id==7 and .25+band[1+floor((1.6*((4-(row+.5)/16)*.86+1.2)-2*ph)*unit+.5)%2048] or 1
-                    for i=0,31 do
-                        local u=a[i]*(1-t)+b[i]*t
-                        local du=(a[i+1]*(1-t)+b[i+1]*t-u)*.25
-                        local v,dv=0,0
-                        if id==5 then
-                            v=c[i]*(1-t)+d[i]*t
-                            dv=(c[i+1]*(1-t)+d[i+1]*t-v)*.25
-                        end
-                        u,du=(u+du*.5)*unit+.5,du*unit
-                        v,dv=(v+dv*.5)*unit+.5,dv*unit
-                        for h=0,3 do
-                            local value=lut[1+floor(u+du*h)%2048]*sweep
-                            if id==5 then value+=.45*lut[1+floor(v+dv*h)%2048] end
-                            buffer.writeu32(buf,4*(row*size+i*4+h),0xfff4fa+floor(242*math.min(1,value)+.5)*16777216)
-                        end
-                    end
-                end
-            end
-            a,b,c,d=b,a,d,c
-        end
-        return buf
+        end)
     end
-    -- Generate at most eight rows of the noise grid per render pass.
-    -- Keep displaying the last complete frame until the new one is ready.
-    local last,job,target,renderPass,worked
-    local function step() renderPass=(renderPass or 0)+1 end
+    local variant,cycle,previous,last,failed
+    local renderPass,worked=0,-1
+    local function step() renderPass+=1 end
     local function update(style)
-        if failed or closed then return end
-        local now=os.clock()
-        if worked==renderPass and variant==style.effect then return last and content end
+        local file=files[style.effect]
+        if not file or closed then return end
+        if worked==renderPass and variant==file then return last and content end
         worked=renderPass
+        local now=os.clock()
+        if variant~=file then
+            variant,cycle,last,previous=file,0,nil,now
+        end
+        local clip=clips[file]
+        if clip==nil or (clip and clip.retry and now>=clip.retry) then request(file) end
+        if not clip or clip.retry then previous=now return end
         if not content then
-            init()
             image=assert(assets:CreateEditableImage({Size=pixels}))
             content=Content.fromObject(image)
-        end
-        if variant~=style.effect then
-            table.clear(cache)
-            variant,cycle,last,previous=style.effect,0,nil,now
-            job=nil
-            image:WritePixelsBuffer(Vector2.zero,pixels,buffer.create(size*size*4))
         end
         cycle=(cycle+(now-previous)*style.breathSpeed/420)%1
         previous=now
         local frame=floor(cycle*frames)
-        if not job and last~=frame and not cache[frame] then
-            job,target=coroutine.create(draw),frame
-        end
-        if job then
-            local ok,buf=coroutine.resume(job,table.find(names,variant),target*2*pi/frames)
-            if not ok then error(buf) end
-            if not buf then return last and content end
-            cache[target]=buf
-            job,frame=nil,target
-        end
         if last~=frame then
-            image:WritePixelsBuffer(Vector2.zero,pixels,cache[frame])
+            local offset=clip.offsets[frame]
+            local packed=buffer.create(buffer.readu32(clip.bytes,offset-4))
+            buffer.copy(packed,0,clip.bytes,offset,buffer.len(packed))
+            local rgba=encoding:DecompressBuffer(packed,Enum.CompressionAlgorithm.Zstd)
+            assert(buffer.len(rgba)==width*height*4,"Invalid ForceField frame")
+            image:WritePixelsBuffer(Vector2.zero,pixels,rgba)
             last=frame
         end
         return content
@@ -3864,16 +3803,17 @@ local contour=(function()
         for _,tex in ipairs(state.pattern) do tex:Destroy() end
         state.pattern,state.fade=nil,nil
     end
-    local function apply(state,p,fade)
+    local function apply(state,p,fade,eye)
         if not fade then release(state) return end
         if not state.pattern or state.dim~=p.Size then
             release(state)
             state.dim=p.Size
             state.pattern={}
+            state.right,state.up,state.front=nil,nil,nil
             local region=bind[p.Name]
             local center=region and region[1] or Vector3.zero
             local span=region and region[2]*2 or p.Size
-            for _,face in ipairs(Enum.NormalId:GetEnumItems()) do
+            for _,face in ipairs({Enum.NormalId.Right,Enum.NormalId.Top,Enum.NormalId.Front}) do
                 local dir=Vector3.FromNormalId(face)
                 local side,cap=dir.X~=0,dir.Y~=0
                 local width=side and p.Size.Z or p.Size.X
@@ -3885,10 +3825,10 @@ local contour=(function()
                 tx.Face=face
                 tx.TextureContent=content
                 tx.Color3=Color3.new(1.55,1.55,1.55)
-                tx.StudsPerTileU=extent*width/u
-                tx.StudsPerTileV=extent*height/v
-                tx.OffsetStudsU=-(4+(side and 0 or center.X)-u/2)*width/u
-                tx.OffsetStudsV=-(4-(cap and 0 or center.Y)-v/2)*height/v
+                tx.StudsPerTileU=5*width/u
+                tx.StudsPerTileV=6*height/v
+                tx.OffsetStudsU=-(2.5+(side and 0 or center.X)-u/2)*width/u
+                tx.OffsetStudsV=-(2.5-(cap and 0 or center.Y)-v/2)*height/v
                 tx.Transparency=fade
                 tx.Parent=p
                 table.insert(state.pattern,tx)
@@ -3898,12 +3838,28 @@ local contour=(function()
             for _,tex in ipairs(state.pattern) do tex.Transparency=fade end
             state.fade=fade
         end
+        -- Reuse one texture per axis. Avoid a second layer of lines showing
+        -- through from the opposite side of a transparent limb.
+        local view=p.CFrame:PointToObjectSpace(eye)
+        local right,up,front=view.X>=0,view.Y>=0,view.Z<0
+        if right~=state.right then
+            state.pattern[1].Face=right and Enum.NormalId.Right or Enum.NormalId.Left
+            state.right=right
+        end
+        if up~=state.up then
+            state.pattern[2].Face=up and Enum.NormalId.Top or Enum.NormalId.Bottom
+            state.up=up
+        end
+        if front~=state.front then
+            state.pattern[3].Face=front and Enum.NormalId.Front or Enum.NormalId.Back
+            state.front=front
+        end
     end
     local function destroy()
         closed=true
-        table.clear(cache)
+        table.clear(clips)
         if image then image:Destroy() end
-        grid,content,image=nil,nil,nil
+        content,image=nil,nil
     end
     return {step=step,names=names,prepare=prepare,apply=apply,release=release,destroy=destroy}
 end)()
@@ -3985,7 +3941,7 @@ local function chams(instance,data,style,height)
             setSurface(fill,material,color,transparency,reflectance)
             mesh.material,mesh.color,mesh.transparency,mesh.reflectance=material,color,transparency,reflectance
         end
-        contour.apply(mesh,fill,part.Parent==instance and fade)
+        contour.apply(mesh,fill,part.Parent==instance and fade,camera.CFrame.Position)
         conceal(mesh,part)
         if mesh.scan~=cache.nextScan then
             mesh.scan=cache.nextScan
@@ -4420,7 +4376,7 @@ local function mountPreview()
             for _,p in ipairs(previewParts) do setSurface(p,material,color,transparency,reflectance) end
         end
         for p,state in pairs(patternStates) do
-            contour.apply(state,p,lit and fade)
+            contour.apply(state,p,lit and fade,data.eye)
         end
         local inset = game:GetService("GuiService"):GetGuiInset()
         local start = scene.AbsolutePosition + inset
