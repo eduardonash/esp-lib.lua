@@ -4531,7 +4531,7 @@ local function mountPreview()
 
     local elapsedFrame,wasVisible=0,false
     ui:connection(run_service.RenderStepped,function(dt)
-        local visible=window.opened and preview.enabled and window.panel.Enabled
+        local visible=window.opened and preview.enabled and panel.Visible and window.panel.Enabled
         if not visible and not wasVisible then return end
         elapsedFrame+=dt
         if visible and not drag and elapsedFrame<1/30 then return end
@@ -4543,9 +4543,14 @@ local function mountPreview()
         elapsedFrame,wasVisible=0,visible
         sweep(data)
     end)
+    local onPlayers=true
+    function preview.setPage(active)
+        onPlayers=active
+        panel.Visible=active and preview.enabled
+    end
     function preview.show(value)
-        preview.enabled = value
-        panel.Visible=value
+        preview.enabled=value
+        panel.Visible=value and onPlayers
     end
     function preview.dispose()
         for _,state in pairs(patternStates) do contour.release(state) end
@@ -4557,6 +4562,188 @@ end
 
 
 local previewPanel, iconLayer
+local screenTools
+local function mountScreenTools(visuals,misc,watermark)
+    local left,right=visuals:column(),visuals:column()
+    local cross=left:section({name="Crosshair"})
+    local ring=left:section({name="FOV Circle"})
+    local lens=right:section({name="Camera"})
+    local tone=right:section({name="Color Correction"})
+    local shortcuts=misc:column():section({name="Keybinds"})
+    local stats=misc:column():section({name="Performance"})
+    local cfg,controls={},{}
+    local hud={frame=0,objects={},profile={style={alpha=100}}}
+    local function add(section,kind,key,title,value,extra)
+        local opt=extra or {}
+        cfg[key]=value
+        opt.flag,opt.name,opt.default="screen_"..key,title,value
+        opt.callback=function(v) cfg[key]=v end
+        controls[key]=section[kind](section,opt)
+        return controls[key]
+    end
+    local function toggle(section,key,name,on)
+        return add(section,"toggle",key,name,on or false)
+    end
+    local function slider(section,key,name,val,lo,hi,suffix)
+        add(section,"slider",key,name,val,{min=lo,max=hi,interval=1,suffix=suffix or ""})
+    end
+    local function picker(row,key,title,value)
+        cfg[key]=value
+        cfg[key.."Alpha"]=1
+        controls[key]=row:colorpicker({name=title,flag="screen_"..key,color=value,alpha=1,
+            callback=function(c,a) cfg[key],cfg[key.."Alpha"]=c,a or 1 end})
+    end
+    picker(toggle(cross,"cross","Enabled"),"ink","Crosshair Color",Color3.new(1,1,1))
+    add(cross,"dropdown","shape","Shape","Cross",{items={"Cross","T","Dot"}})
+    toggle(cross,"dot","Center Dot",true)
+    toggle(cross,"outline","Outline",true)
+    slider(cross,"length","Length",7,1,30," px")
+    slider(cross,"gap","Gap",4,0,24," px")
+    slider(cross,"width","Thickness",2,1,6," px")
+    picker(toggle(ring,"ring","Enabled"),"edge","Circle Color",rgb(109,200,255))
+    add(ring,"dropdown","origin","Position","Screen Center",{items={"Screen Center","Cursor"}})
+    slider(ring,"radius","Radius",110,10,600," px")
+    slider(ring,"weight","Thickness",1,1,5," px")
+    slider(ring,"opacity","Opacity",80,0,100,"%")
+    toggle(lens,"zoom","Override Field of View")
+    slider(lens,"fov","Vertical FOV",round(workspace.CurrentCamera.FieldOfView),1,120," deg")
+    lens:button_holder({})
+    lens:button({name="Restore Game FOV",callback=function() controls.zoom.set(false) end})
+    picker(toggle(tone,"grade","Enabled"),"tint","Scene Tint",Color3.new(1,1,1))
+    slider(tone,"brightness","Brightness",0,-50,50,"%")
+    slider(tone,"contrast","Contrast",0,-100,100,"%")
+    slider(tone,"saturation","Saturation",0,-100,100,"%")
+    tone:button_holder({})
+    tone:button({name="Reset Colors",callback=function()
+        for _,k in ipairs({"brightness","contrast","saturation"}) do controls[k].set(0) end
+        controls.tint.set(Color3.new(1,1,1),1)
+    end})
+    toggle(stats,"monitor","Show Performance Monitor")
+    toggle(stats,"fps","FPS",true)
+    toggle(stats,"ping","Ping",true)
+    toggle(stats,"time","Frame Time",true)
+    slider(stats,"refresh","Update Interval",500,250,2000," ms")
+    local readings=stats:label({name="Waiting for samples"})
+    local bindings={Crosshair="cross",["FOV Circle"]="ring",["Camera FOV"]="zoom",
+        ["Color Correction"]="grade",["Performance Monitor"]="monitor"}
+    local keys={"None","F1","F2","F3","F4","F5","F6","F7","F8","F9","F10","Insert","Home","End"}
+    for _,name in ipairs({"Crosshair","FOV Circle","Camera FOV","Color Correction","Performance Monitor"}) do
+        local key=bindings[name]
+        local id=key.."Key"
+        add(shortcuts,"dropdown",id,name,"None",{items=keys})
+        controls[id].callback=function(v)
+            if v~="None" then
+                for _,other in pairs(bindings) do
+                    if other~=key and cfg[other.."Key"]==v then controls[other.."Key"].set("None") end
+                end
+            end
+            cfg[id]=v
+        end
+    end
+    shortcuts:label({name="Menu  |  Right Shift"})
+    shortcuts:label({name="Recenter  |  Ctrl + Right Shift"})
+    ui:connection(user_input_service.InputBegan,function(input,used)
+        if used or user_input_service:GetFocusedTextBox() then return end
+        for _,key in pairs(bindings) do
+            if input.KeyCode.Name==cfg[key.."Key"] then
+                controls[key].set(not cfg[key])
+                break
+            end
+        end
+    end)
+    local activeCam,original,applied,filter
+    local function restore()
+        if activeCam and applied and math.abs(activeCam.FieldOfView-applied)<.001 then
+            activeCam.FieldOfView=original
+        end
+        activeCam,original,applied=nil,nil,nil
+    end
+    local function cameraEffects(cam)
+        if activeCam and (activeCam~=cam or not cfg.zoom) then restore() end
+        if cfg.zoom and cam then
+            if not activeCam then activeCam,original=cam,cam.FieldOfView end
+            if math.abs(cam.FieldOfView-cfg.fov)>.001 then cam.FieldOfView=cfg.fov end
+            applied=cam.FieldOfView
+        end
+        if cfg.grade and cam then
+            if not filter then
+                filter=Instance.new("ColorCorrectionEffect")
+                filter.Name="AtlantaColorCorrection"
+            end
+            local tint=Color3.new(1,1,1):Lerp(cfg.tint,cfg.tintAlpha)
+            if filter.TintColor~=tint then filter.TintColor=tint end
+            if math.abs(filter.Brightness-cfg.brightness/100)>.00001 then filter.Brightness=cfg.brightness/100 end
+            if math.abs(filter.Contrast-cfg.contrast/100)>.00001 then filter.Contrast=cfg.contrast/100 end
+            if math.abs(filter.Saturation-cfg.saturation/100)>.00001 then filter.Saturation=cfg.saturation/100 end
+            if filter.Parent~=cam then filter.Parent=cam end
+        elseif filter then filter:Destroy() filter=nil end
+    end
+    local function mark(id,x,y,w,h)
+        local pos,size=vec(round(x-w/2),round(y-h/2)),vec(w,h)
+        if cfg.outline then rect(hud,id.."Border",pos-vec(1,1),size+vec(2,2),black,10,true,1,cfg.inkAlpha) end
+        rect(hud,id,pos,size,cfg.ink,11,true,1,cfg.inkAlpha)
+    end
+    local function paint(cam)
+        hud.frame+=1
+        if cam and (cfg.cross or cfg.ring) then
+            local center=cam.ViewportSize/2
+            if cfg.cross then
+                local x,y,w,l=center.X,center.Y,cfg.width,cfg.length
+                local d=cfg.gap+l/2
+                if cfg.shape~="Dot" then
+                    mark("left",x-d,y,l,w)
+                    mark("right",x+d,y,l,w)
+                    mark("down",x,y+d,w,l)
+                    if cfg.shape=="Cross" then mark("up",x,y-d,w,l) end
+                end
+                if cfg.dot or cfg.shape=="Dot" then mark("dot",x,y,w,w) end
+            end
+            if cfg.ring then
+                local r,c=draw(hud,"ring","Circle",cfg.edge,9,cfg.opacity*.01*cfg.edgeAlpha)
+                local pos=cfg.origin=="Cursor" and user_input_service:GetMouseLocation() or center
+                if c.pos~=pos then c.pos=pos r.Position=pos end
+                if c.radius~=cfg.radius then
+                    c.radius=cfg.radius
+                    r.Radius=cfg.radius
+                    r.NumSides=math.clamp(round(cfg.radius*.65),48,256)
+                    r.Filled=false
+                end
+                if c.width~=cfg.weight then c.width=cfg.weight r.Thickness=cfg.weight end
+            end
+        end
+        sweep(hud)
+    end
+    local elapsed,count,shown=0,0,false
+    watermark.set_visible(false)
+    ui:connection(run_service.RenderStepped,function(dt)
+        local cam=workspace.CurrentCamera
+        cameraEffects(cam)
+        paint(cam)
+        if shown~=cfg.monitor then
+            shown=cfg.monitor
+            watermark.set_visible(shown)
+            elapsed,count=0,0
+        end
+        if not shown and not window.opened then return end
+        elapsed,count=elapsed+dt,count+1
+        if elapsed*1000<cfg.refresh then return end
+        local values={}
+        if cfg.fps then table.insert(values,round(count/elapsed).." FPS") end
+        if cfg.time then table.insert(values,string.format("%.1f ms/frame",elapsed*1000/count)) end
+        if cfg.ping then table.insert(values,round(players.LocalPlayer:GetNetworkPing()*1000).." ms ping") end
+        local text=#values>0 and table.concat(values,"  |  ") or "Select a metric"
+        readings.set(text)
+        if shown then watermark.change_text(text) end
+        elapsed,count=0,0
+    end)
+    window.screen=controls
+    return function()
+        restore()
+        if filter then filter:Destroy() end
+        for _,entry in pairs(hud.objects) do entry.object:Remove() end
+    end
+end
+
 function espfunctions.show_settings()
     if window then window.set_menu_visibility(true); return window end
     ui = options.atlanta or makeAtlanta()
@@ -4574,21 +4761,6 @@ function espfunctions.show_settings()
     task.defer(centerMenu)
     if options.preview then previewPanel=mountPreview() end
     local watermark = ui:watermark({default="Player ESP"})
-    local perf = {enabled=false}
-    watermark.set_visible(false)
-    local frames, start = 0, os.clock()
-    ui:connection(run_service.RenderStepped, function()
-        if not perf.enabled then return end
-        frames += 1
-        local elapsed = os.clock()-start
-        if elapsed >= 1 then
-            if perf.enabled then
-                watermark.change_text(string.format("%d FPS   |   %d ms",round(frames/elapsed),
-                    round(players.LocalPlayer:GetNetworkPing()*1000)))
-            end
-            frames, start = 0, os.clock()
-        end
-    end)
     local synced, updating = false,false
     local groups, syncButtons = {},{}
     local function syncColors(colors)
@@ -4640,8 +4812,15 @@ function espfunctions.show_settings()
         table.insert(syncButtons,button)
     end
 
-    local firstTab=window:tab({name="Players"})
-    local client=window:tab({name="Settings"})
+    local function page(name)
+        return window:tab({name=name,onOpen=function()
+            if previewPanel then previewPanel.setPage(name=="Players") end
+        end})
+    end
+    local firstTab=page("Players")
+    local visuals=page("Visuals")
+    local misc=page("Misc")
+    local client=page("Settings")
     local general=firstTab:column():section({name="Players, Boxes & Labels"})
     local appearance=firstTab:column():section({name="Effects & Presets"})
     local menu=client:column():section({name="Interface"})
@@ -4867,8 +5046,9 @@ function espfunctions.show_settings()
     if previewPanel then
         appearance:toggle({name="R6 Preview",flag="overlay_preview",default=true,enabled=true,callback=previewPanel.show})
     end
-    section:toggle({name="Show FPS and Ping",flag="overlay_watermark",
-        callback=function(on) frames,start=0,os.clock(); perf.enabled=on; watermark.set_visible(on) end})
+    screenTools=mountScreenTools(visuals,misc,watermark)
+    window.open_visuals=visuals.open_tab
+    window.open_misc=misc.open_tab
     section:slider({name="Control Size",flag="overlay_control_size",
         min=12,max=15,interval=1,default=13,callback=function(level) ui:set_ui_size(level) end})
     section:button_holder({})
@@ -4904,6 +5084,7 @@ function espfunctions.show_settings()
 end
 
 function espfunctions.unload()
+    if screenTools then screenTools() screenTools=nil end
     if keyConnection then keyConnection:Disconnect(); keyConnection = nil end
     if previewPanel then previewPanel.dispose(); previewPanel = nil end
     if iconLayer then iconLayer:Destroy(); iconLayer=nil end
