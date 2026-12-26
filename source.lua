@@ -3686,9 +3686,236 @@ local function surface(part)
     return copy,template~=nil
 end
 
+local contour=(function()
+    local V=Vector3.new
+    local x,y,z=Vector3.xAxis,Vector3.yAxis,Vector3.zAxis
+    local pi,abs,sin,cos,floor,exp,clamp=math.pi,math.abs,math.sin,math.cos,math.floor,math.exp,math.clamp
+    local assets=game:GetService("AssetService")
+    local image,content,closed
+    local grid
+    local function init()
+        if content then return end
+        local seed=718
+        grid=table.create(48^3)
+        for i=1,48^3 do
+            seed=(1664525*seed+1013904223)%4294967296
+            grid[i]=seed/4294967296
+        end
+    end
+    local function noise(a,b,c)
+        local i,j,k=floor(a),floor(b),floor(c)
+        local u,v,w=a-i,b-j,c-k
+        u,v,w=u*u*(3-2*u),v*v*(3-2*v),w*w*(3-2*w)
+        local l=1+((i+24)%47)+48*((j+24)%47)+2304*((k+24)%47)
+        local r=1-u
+        return (1-w)*((1-v)*(r*grid[l]+u*grid[l+1])+v*(r*grid[l+48]+u*grid[l+49]))
+             +w*((1-v)*(r*grid[l+2304]+u*grid[l+2305])+v*(r*grid[l+2352]+u*grid[l+2353]))
+    end
+    local function field(a,b,c)
+        return (8*noise(a,b,c)+4*noise(a*2,b*2,c*2)+2*noise(a*4,b*4,c*4)+noise(a*8,b*8,c*8))/15
+    end
+    local bases={{z,x,y},{-z,-x,y},{x,-z,y},{-x,z,y},{y,x,-z},{-y,x,z}}
+
+    -- A single static lookup image maps the continuous contour phase and the
+    -- pearl shading to RGB. The phase must not wrap inside a triangle.
+    local function palette()
+        local size=Vector2.new(1024,96)
+        image=assert(assets:CreateEditableImage({Size=size}))
+        local buf=buffer.create(1024*96*4)
+        for i=0,1023 do
+            local k=sin(((i+.5)/1024*66-20)*.5)/.2
+            local line=.95*exp(-k*k)
+            for j=0,95 do
+                local t=(j+.5)/96*1.65
+                local a=math.min(1,t)
+                local gl=math.max(0,(t-1)/.65)
+                local base=(1-line)*(1-gl)
+                local w=255*(1-line)*gl
+                local r=(66+92*a)*base+w+250*line
+                local g=(46+92*a)*base+w+244*line
+                local b=(150+82*a)*base+w+255*line
+                buffer.writeu32(buf,(j*1024+i)*4,0xff000000+floor(r+.5)+256*floor(g+.5)+65536*floor(b+.5))
+            end
+        end
+        image:WritePixelsBuffer(Vector2.zero,size,buf)
+        return Content.fromObject(image)
+    end
+    local function build(o)
+        init()
+        content=content or palette()
+        local mesh=assert(assets:CreateEditableMesh())
+        o.mesh=mesh
+        local h=o.size/2
+        local r=math.min(o.head and .39 or .105,math.min(h.X,h.Y,h.Z)*.8)
+        local core=h-Vector3.one*r
+        local verts,byKey={},{}
+        local n=o.steps
+        local function vertex(q)
+            local key=q.X*10000+q.Y*100+q.Z
+            if byKey[key] then return byKey[key] end
+            local v=q*h/n
+            local c=v:Max(-core):Min(core)
+            local normal=(v-c).Unit
+            local pos=c+normal*r
+            local threshold=(abs(q.X)==n and 1 or 0)+(abs(q.Y)==n and 1 or 0)+(abs(q.Z)==n and 1 or 0)
+            local a={mesh:AddVertex(pos),mesh:AddUV(Vector2.new(.5,.5)),mesh:AddNormal(normal),pos,normal,threshold==1 and -.18 or -.78}
+            byKey[key]=a
+            table.insert(verts,a)
+            return a
+        end
+        local function tri(a,b,c)
+            local id=mesh:AddTriangle(a[1],b[1],c[1])
+            mesh:SetFaceUVs(id,{a[2],b[2],c[2]})
+            mesh:SetFaceNormals(id,{a[3],b[3],c[3]})
+        end
+        for _,basis in bases do
+            local prev
+            for j=0,n do
+                local line={}
+                for i=0,n do
+                    line[i]=vertex(basis[1]*n+basis[2]*(2*i-n)+basis[3]*(2*j-n))
+                    if i*j>0 then
+                        tri(prev[i-1],prev[i],line[i])
+                        tri(prev[i-1],line[i],line[i-1])
+                    end
+                end
+                prev=line
+            end
+        end
+        local p=assets:CreateMeshPartAsync(Content.fromObject(mesh))
+        if o.cancel then p:Destroy() return end
+        o.p=p
+        p.Name="Contour"
+        p.CastShadow=false
+        p.Anchored,p.CanCollide,p.CanTouch,p.CanQuery=true,false,false,false
+        p.Color=Color3.new(1,1,1)
+        p.Material=Enum.Material.SmoothPlastic
+        p.TextureContent=content
+        o.verts=verts
+    end
+    local light=V(-.42,.8,.82).Unit
+    local function paint(group,ph)
+        local root=group.root
+        local breath=.5-.5*cos(ph)
+        local offset=V(.35*sin(ph),1.08+.35*cos(ph),0)
+        local view=root:VectorToObjectSpace((group.eye-root.Position).Unit)
+        local half=(view+light).Unit
+        for o in pairs(group.parts) do
+            if not o.verts then continue end
+            local cf=root:ToObjectSpace(o.p.CFrame)
+            local localLight=cf:VectorToObjectSpace(light)
+            local localEye=cf:VectorToObjectSpace(view)
+            local localHalf=cf:VectorToObjectSpace(half)
+            local mesh=o.mesh
+            for _,v in o.verts do
+                if v[5]:Dot(localEye)<v[6] then continue end
+                local pos=(cf*v[4])*.774+offset
+                local a=field(pos.X,pos.Y,pos.Z)*44-3*ph
+                local norm=v[5]
+                local t=.25+.55*breath+.25*math.max(0,norm:Dot(localLight))
+                local gl=(1-abs(norm:Dot(localEye)))^2*(.2+.4*breath)+.57*math.max(0,norm:Dot(localHalf))^38
+                mesh:SetUV(v[2],Vector2.new((a+20)/66,math.min(.995,(t+gl*.8)/1.65)))
+            end
+            o.ready=true
+        end
+    end
+
+    -- Build one part at a time. A released part may still be awaiting Roblox.
+    local pending,groups={},{}
+    local busy,failed=false,false
+    local function discard(o)
+        if o.p then o.p:Destroy() end
+        if o.mesh then o.mesh:Destroy() end
+        o.p,o.mesh,o.verts,o.ready=nil,nil,nil,nil
+    end
+    local function drain()
+        while #pending>0 and not closed and not failed do
+            local o=table.remove(pending,1)
+            if o.cancel then continue end
+            o.building=true
+            local ok,err=pcall(build,o)
+            o.building=false
+            if o.cancel or not ok then discard(o) end
+            if not ok and not closed then
+                failed=true
+                warn("Contour unavailable, using SmoothPlastic",err)
+            end
+            task.wait()
+        end
+        table.clear(pending)
+        busy=false
+    end
+    local function release(state)
+        local o=state.contour
+        if not o then return end
+        state.contour=nil
+        o.cancel=true
+        o.group.parts[o]=nil
+        if not next(o.group.parts) then groups[o.group]=nil end
+        if not o.building then discard(o) end
+    end
+    local function show(state,owner,parent,root,eye,cf,size,head,height,tint,alpha)
+        local o=state.contour
+        if not root or failed or closed or (o and o.size~=size) then
+            release(state)
+            if not root or failed or closed then return false end
+            o=nil
+        end
+        local g=owner.contourGroup
+        if not g then
+            g={parts={},due=0}
+            owner.contourGroup=g
+        end
+        g.root,g.eye=root,eye
+        g.interval=1/(height>=120 and 24 or height>=55 and 15 or 8)
+        if not o then
+            local steps=height>=120 and 5 or height>=55 and 4 or 3
+            if not head and size.Magnitude<2 then steps=math.max(2,steps-1) end
+            o={group=g,size=size,head=head,steps=steps}
+            state.contour=o
+            groups[g]=true
+            g.parts[o]=true
+            table.insert(pending,o)
+            if not busy then busy=true task.defer(drain) end
+        end
+        if not o.verts then return false end
+        local p=o.p
+        p.CFrame=cf
+        if not o.ready then return false end
+        if o.tint~=tint then p.Color=tint o.tint=tint end
+        if o.alpha~=alpha then p.Transparency=alpha o.alpha=alpha end
+        if p.Parent~=parent then p.Parent=parent end
+        return true
+    end
+    -- Update transforms every frame. Schedule complete poses by deadline so
+    -- adjacent limbs always sample the same animation time.
+    local function step()
+        if closed or failed or not next(groups) then return end
+        local now=os.clock()
+        repeat
+            local first
+            for g in pairs(groups) do
+                if g.due<=now and (not first or g.due<first.due) then first=g end
+            end
+            if not first then break end
+            first.due=now+first.interval
+            paint(first,now%4.2*(2*pi/4.2))
+        until os.clock()-now>.002
+    end
+    local function destroy()
+        closed=true
+        table.clear(pending)
+        if image then image:Destroy() end
+        grid,content,image=nil,nil,nil
+    end
+    return {show=show,release=release,step=step,destroy=destroy}
+end)()
+
 local materialNames = {"ForceField","Glass","Neon","SmoothPlastic"}
 local materials = {}
 for _,name in ipairs(materialNames) do materials[name] = Enum.Material[name] end
+table.insert(materialNames,"Contour")
+materials.Contour=Enum.Material.SmoothPlastic
 
 -- Shared clock and one cached, transparent vein map for both renderers.
 local breath = {seconds=5, dim=.28, lift=.34, fade=.28, interval=9, duration=3, speed=.42}
@@ -3843,6 +4070,7 @@ local function conceal(mesh,object)
 end
 
 local function releaseSurface(mesh)
+    contour.release(mesh)
     for object,value in pairs(mesh.original) do
         if object.LocalTransparencyModifier == 1 then object.LocalTransparencyModifier = value end
     end
@@ -3868,6 +4096,8 @@ local function chams(instance,data,style,height)
     end
     if data.shell.Parent~=camera then data.shell.Parent=camera end
     data.lit=true
+    local torso=style.material=="Contour" and (cache.byName.UpperTorso or cache.byName.Torso or cache.byName.HumanoidRootPart)
+    if torso then color=Color3.new(.52*color.R,.42*color.G,.84*color.B) end
     for _,part in ipairs(cache.surfaces) do
         if not part.Parent or part.Name=="HumanoidRootPart" or part.Transparency>=1 then continue end
         if not style.accessories and part.Parent:IsA("Accessory") then continue end
@@ -3886,13 +4116,24 @@ local function chams(instance,data,style,height)
             mesh.size=part.Size
             fill.Size=mesh.classicHead and Vector3.one*mesh.size.Y*1.23 or mesh.size
         end
-        fill.CFrame=part.CFrame
+        if not mesh.contour or not mesh.contour.ready or not torso then fill.CFrame=part.CFrame end
         if mesh.material~=material or mesh.color~=color or mesh.transparency~=transparency or mesh.reflectance~=reflectance then
             setSurface(fill,material,color,transparency,reflectance)
             mesh.material,mesh.color,mesh.transparency,mesh.reflectance=material,color,transparency,reflectance
         end
         breatheFill(mesh,fill,fillStrength,1-transparency)
         animateVeins(mesh,fill,material==Enum.Material.ForceField and style.veins and height>=45,1-transparency)
+        if torso and part.Parent==instance then
+            local head=part.Name=="Head"
+            local size=head and part.Size.X>1.6*part.Size.Y and Vector3.one*part.Size.Y*1.23 or fill.Size
+            local ready=contour.show(mesh,data,data.shell,torso.CFrame,camera.CFrame.Position,part.CFrame,size,head,height,style.tint,transparency)
+            local alpha=ready and 1 or transparency
+            if fill.Transparency~=alpha then fill.Transparency=alpha end
+            if not ready then fill.CFrame=part.CFrame end
+        elseif mesh.contour then
+            contour.release(mesh)
+            fill.Transparency=transparency
+        end
         conceal(mesh,part)
         if mesh.scan~=cache.nextScan then
             mesh.scan=cache.nextScan
@@ -4134,6 +4375,7 @@ function espfunctions.update(currentCamera)
             if not data.lit then clearChams(data) end
         end
     end
+    contour.step()
 end
 -- Atlanta's rotating character preview, using the live overlay renderer.
 -- The scene is local to the menu. No preview parts enter Workspace.
@@ -4326,6 +4568,16 @@ local function mountPreview()
             for _,p in ipairs(previewParts) do setSurface(p,material,color,transparency,reflectance) end
         end
         for p,state in pairs(veinStates) do
+            if lit and style.material=="Contour" then
+                local head=p.Name=="Head"
+                local size=head and Vector3.one*1.23 or p.Size
+                local ready=contour.show(state,preview,mask,mask.Torso.CFrame,data.eye,p.CFrame,size,head,150,color,transparency)
+                p.Transparency=ready and 1 or transparency
+                p.Color=Color3.new(.52*color.R,.42*color.G,.84*color.B)
+                preview.material=nil
+            elseif state.contour then
+                contour.release(state)
+            end
             breatheFill(state,p,lit and fillStrength or 0,1-transparency)
             animateVeins(state,p,lit and material==Enum.Material.ForceField and style.veins,1-transparency)
         end
@@ -4381,6 +4633,9 @@ local function mountPreview()
         if visible and not drag and elapsedFrame<1/30 then return end
         data.frame+=1
         if visible then update(elapsedFrame) end
+        if not visible or not style.enabled then
+            for _,state in pairs(veinStates) do contour.release(state) end
+        end
         elapsedFrame,wasVisible=0,visible
         sweep(data)
     end)
@@ -4389,6 +4644,7 @@ local function mountPreview()
         panel.Visible=value
     end
     function preview.dispose()
+        for _,state in pairs(veinStates) do contour.release(state) end
         panel:Destroy()
         for _,entry in pairs(data.objects) do entry.object:Remove() end
     end
@@ -4565,6 +4821,7 @@ function espfunctions.show_settings()
                 ForceField={color="E6CBFF",transparency=0},
                 Glass={color="C9E7FF",transparency=36},
                 Neon={color="FF285A",transparency=0},
+                Contour={color="FFFFFF",transparency=0},
                 SmoothPlastic={color="37DEAE",transparency=0},
             }
         end
@@ -4735,6 +4992,7 @@ function espfunctions.unload()
 
     if renderKey then run_service:UnbindFromRenderStep(renderKey); renderKey = nil end
     for instance in pairs(espinstances) do espfunctions.remove(instance) end
+    contour.destroy()
     if veinImage then veinImage:Destroy(); veinImage=nil; veinMap=nil end
 end
 
