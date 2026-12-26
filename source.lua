@@ -3731,14 +3731,50 @@ local contour=(function()
                 local gl=math.max(0,(t-1)/.65)
                 local base=(1-line)*(1-gl)
                 local w=255*(1-line)*gl
-                local r=(66+92*a)*base+w+250*line
-                local g=(46+92*a)*base+w+244*line
-                local b=(150+82*a)*base+w+255*line
+                local r=(109+94*a)*base+w+250*line
+                local g=(55+99*a)*base+w+244*line
+                local b=(236+19*a)*base+w+255*line
                 buffer.writeu32(buf,(j*1024+i)*4,0xff000000+floor(r+.5)+256*floor(g+.5)+65536*floor(b+.5))
             end
         end
         image:WritePixelsBuffer(Vector2.zero,size,buf)
         return Content.fromObject(image)
+    end
+    -- Map unrounded edges into one continuous standing pose. Cap rings
+    -- on both sides of elbows, knees and wrists share the same samples.
+    local bind={}
+    local function region(name,x0,x1,y0,y1,depth)
+        bind[name]={V((x0+x1)/2,(y0+y1)/2,0),V(x1-x0,y1-y0,depth)*.5}
+    end
+    region("Head",-.625,.625,1,2.25,1.25)
+    region("Torso",-1,1,-1,1,1)
+    region("UpperTorso",-1,1,-.35,1,1)
+    region("LowerTorso",-1,1,-1,-.35,1)
+    for _,sign in ipairs({-1,1}) do
+        local side=sign<0 and "Left" or "Right"
+        local arm,leg=1.5*sign,.5*sign
+        region(side.." Arm",arm-.5,arm+.5,-1,1,1)
+        region(side.." Leg",leg-.5,leg+.5,-3,-1,1)
+        region(side.."UpperArm",arm-.5,arm+.5,0,1,1)
+        region(side.."LowerArm",arm-.5,arm+.5,-.75,0,1)
+        region(side.."Hand",arm-.5,arm+.5,-1,-.75,1)
+        region(side.."UpperLeg",leg-.5,leg+.5,-2,-1,1)
+        region(side.."LowerLeg",leg-.5,leg+.5,-2.75,-2,1)
+        region(side.."Foot",leg-.5,leg+.5,-3,-2.75,1)
+    end
+    -- Lazily fill one 4.2 s cycle. Zero indicates a missing sample.
+    local samples={}
+    local frames=101
+    local function sampleAt(region,q)
+        if not region then return end
+        local point=region[1]+region[2]*q
+        local key=(point*600+Vector3.one*.5):Floor()
+        local entry=samples[key]
+        if not entry then
+            entry={point*.774,buffer.create(frames*4)}
+            samples[key]=entry
+        end
+        return entry
     end
     local function build(o)
         init()
@@ -3749,7 +3785,12 @@ local contour=(function()
         local r=math.min(o.head and .39 or .105,math.min(h.X,h.Y,h.Z)*.8)
         local core=h-Vector3.one*r
         local verts,byKey={},{}
-        local n=o.steps
+        -- A torso edge spans two leg edges. Match the sample spacing
+        -- exactly instead of interpolating across the hip midpoint.
+        local n=Vector3.one*o.steps
+        if o.name=="Torso" or o.name=="UpperTorso" or o.name=="LowerTorso" then
+            n=V(2*o.steps,o.steps,o.steps)
+        end
         local function vertex(q)
             local key=q.X*10000+q.Y*100+q.Z
             if byKey[key] then return byKey[key] end
@@ -3757,8 +3798,9 @@ local contour=(function()
             local c=v:Max(-core):Min(core)
             local normal=(v-c).Unit
             local pos=c+normal*r
-            local threshold=(abs(q.X)==n and 1 or 0)+(abs(q.Y)==n and 1 or 0)+(abs(q.Z)==n and 1 or 0)
+            local threshold=(abs(q.X)==n.X and 1 or 0)+(abs(q.Y)==n.Y and 1 or 0)+(abs(q.Z)==n.Z and 1 or 0)
             local a={mesh:AddVertex(pos),mesh:AddUV(Vector2.new(.5,.5)),mesh:AddNormal(normal),pos,normal,threshold==1 and -.18 or -.78}
+            a[7]=sampleAt(bind[o.name],q/n)
             byKey[key]=a
             table.insert(verts,a)
             return a
@@ -3770,10 +3812,11 @@ local contour=(function()
         end
         for _,basis in bases do
             local prev
-            for j=0,n do
+            local width,rows=abs(basis[2]:Dot(n)),abs(basis[3]:Dot(n))
+            for j=0,rows do
                 local line={}
-                for i=0,n do
-                    line[i]=vertex(basis[1]*n+basis[2]*(2*i-n)+basis[3]*(2*j-n))
+                for i=0,width do
+                    line[i]=vertex(basis[1]*n+basis[2]*(2*i-width)+basis[3]*(2*j-rows))
                     if i*j>0 then
                         tri(prev[i-1],prev[i],line[i])
                         tri(prev[i-1],line[i],line[i-1])
@@ -3789,12 +3832,14 @@ local contour=(function()
         p.CastShadow=false
         p.Anchored,p.CanCollide,p.CanTouch,p.CanQuery=true,false,false,false
         p.Color=Color3.new(1,1,1)
-        p.Material=Enum.Material.SmoothPlastic
+        p.Material=Enum.Material.Neon
         p.TextureContent=content
         o.verts=verts
     end
     local light=V(-.42,.8,.82).Unit
-    local function paint(group,ph)
+    local function paint(group,frame)
+        local ph=frame*(2*pi/frames)
+        local index=frame*4
         local root=group.root
         local breath=.5-.5*cos(ph)
         local offset=V(.35*sin(ph),1.08+.35*cos(ph),0)
@@ -3809,12 +3854,17 @@ local contour=(function()
             local mesh=o.mesh
             for _,v in o.verts do
                 if v[5]:Dot(localEye)<v[6] then continue end
-                local pos=(cf*v[4])*.774+offset
-                local a=field(pos.X,pos.Y,pos.Z)*44-3*ph
+                local sample=v[7]
+                local u=sample and buffer.readf32(sample[2],index) or 0
+                if u==0 then
+                    local pos=(sample and sample[1] or (cf*v[4])*.774)+offset
+                    u=(field(pos.X,pos.Y,pos.Z)*44-3*ph+20)/66
+                    if sample then buffer.writef32(sample[2],index,u) end
+                end
                 local norm=v[5]
                 local t=.25+.55*breath+.25*math.max(0,norm:Dot(localLight))
                 local gl=(1-abs(norm:Dot(localEye)))^2*(.2+.4*breath)+.57*math.max(0,norm:Dot(localHalf))^38
-                mesh:SetUV(v[2],Vector2.new((a+20)/66,math.min(.995,(t+gl*.8)/1.65)))
+                mesh:SetUV(v[2],Vector2.new(u,math.min(.995,(t+gl*.8)/1.65)))
             end
             o.ready=true
         end
@@ -3854,7 +3904,7 @@ local contour=(function()
         if not next(o.group.parts) then groups[o.group]=nil end
         if not o.building then discard(o) end
     end
-    local function show(state,owner,parent,root,eye,cf,size,head,height,tint,alpha)
+    local function show(state,owner,parent,root,eye,cf,size,head,height,tint,alpha,name)
         local o=state.contour
         if not root or failed or closed or (o and o.size~=size) then
             release(state)
@@ -3869,9 +3919,12 @@ local contour=(function()
         g.root,g.eye=root,eye
         g.interval=1/(height>=120 and 24 or height>=55 and 15 or 8)
         if not o then
-            local steps=height>=120 and 5 or height>=55 and 4 or 3
-            if not head and size.Magnitude<2 then steps=math.max(2,steps-1) end
-            o={group=g,size=size,head=head,steps=steps}
+            if not next(g.parts) then g.steps=height>=120 and 5 or height>=55 and 4 or 3 end
+            local steps=g.steps
+            if bind[name] and not head and name~="Torso" and not name:find(" ") then
+                steps=steps-1
+            end
+            o={group=g,size=size,head=head,steps=steps,name=name}
             state.contour=o
             groups[g]=true
             g.parts[o]=true
@@ -3899,13 +3952,14 @@ local contour=(function()
             end
             if not first then break end
             first.due=now+first.interval
-            paint(first,now%4.2*(2*pi/4.2))
+            paint(first,floor(now%4.2*(frames/4.2))%frames)
         until os.clock()-now>.002
     end
     local function destroy()
         closed=true
         table.clear(pending)
         if image then image:Destroy() end
+        table.clear(samples)
         grid,content,image=nil,nil,nil
     end
     return {show=show,release=release,step=step,destroy=destroy}
@@ -4126,7 +4180,7 @@ local function chams(instance,data,style,height)
         if torso and part.Parent==instance then
             local head=part.Name=="Head"
             local size=head and part.Size.X>1.6*part.Size.Y and Vector3.one*part.Size.Y*1.23 or fill.Size
-            local ready=contour.show(mesh,data,data.shell,torso.CFrame,camera.CFrame.Position,part.CFrame,size,head,height,style.tint,transparency)
+            local ready=contour.show(mesh,data,data.shell,torso.CFrame,camera.CFrame.Position,part.CFrame,size,head,height,style.tint,transparency,part.Name)
             local alpha=ready and 1 or transparency
             if fill.Transparency~=alpha then fill.Transparency=alpha end
             if not ready then fill.CFrame=part.CFrame end
@@ -4571,7 +4625,7 @@ local function mountPreview()
             if lit and style.material=="Contour" then
                 local head=p.Name=="Head"
                 local size=head and Vector3.one*1.23 or p.Size
-                local ready=contour.show(state,preview,mask,mask.Torso.CFrame,data.eye,p.CFrame,size,head,150,color,transparency)
+                local ready=contour.show(state,preview,mask,mask.Torso.CFrame,data.eye,p.CFrame,size,head,150,color,transparency,p.Name)
                 p.Transparency=ready and 1 or transparency
                 p.Color=Color3.new(.52*color.R,.42*color.G,.84*color.B)
                 preview.material=nil
