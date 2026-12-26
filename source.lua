@@ -3517,9 +3517,9 @@ local style = {
     enabled = true, thickness=1, scale=100, alpha=100, armor=false, skeleton=false, visibleOnly=false, team = false, range = 0, font = "Pixel", stroke = true,
     gap = 4, leading = 2, barGap = 3, width = 2, dynamic = true,
     weapon = false, state = options.showSettings == true, display = false, units = "Meters",
-    adaptive=true, material="Satin", rimStrength=75, accessories=true, boneColor=white, boneWidth=2, boneOutline=true,
-    highlight = options.showSettings == true, opacity = 72, rim = true, shade = 0,
-    accent = rgb(148,191,255), tint = rgb(107,158,247), weaponColor = white,
+    material="ForceField", transparency=0, accessories=true, boneColor=white, boneWidth=2, boneOutline=true,
+    highlight = options.showSettings == true, shade = 0,
+    accent = rgb(148,191,255), tint = rgb(230,203,255), weaponColor = white,
     flagColor = white, dead = false, flagSize = 11,
 }
 esplib.style = style
@@ -3646,11 +3646,24 @@ local function origin(esplib)
 end
 
 -- Only local, non-interactive geometry is parented to the camera.
+-- Classic R6 SpecialMesh heads ignore the material on their parent Part.
+-- Use the same native mesh fallback as the comparison scene when available.
+local function headTemplate(part)
+    if part.Name~="Head" or not part:IsA("Part") then return end
+    local mesh=part:FindFirstChildOfClass("SpecialMesh")
+    if not mesh or mesh.MeshType~=Enum.MeshType.Head then return end
+    local character=players.LocalPlayer.Character
+    local head=character and character:FindFirstChild("Head")
+    if head and head:IsA("MeshPart") then return head end
+end
+
 local function surface(part)
-    local original=part.Archivable
-    if not original then part.Archivable=true end
-    local ok,copy=pcall(part.Clone,part)
-    if not original then part.Archivable=false end
+    local template=headTemplate(part)
+    local source=template or part
+    local original=source.Archivable
+    if not original then source.Archivable=true end
+    local ok,copy=pcall(source.Clone,source)
+    if not original then source.Archivable=false end
     if not ok then return end
     if not copy then return end
     for _,child in ipairs(copy:GetChildren()) do
@@ -3664,273 +3677,60 @@ local function surface(part)
     end
     if copy:IsA("MeshPart") then copy.TextureID = "" end
     copy.Anchored,copy.CanCollide,copy.CanTouch,copy.CanQuery = true,false,false,false
-    copy.CastShadow,copy.LocalTransparencyModifier,copy.Reflectance = false,0,0
-    return copy
+    copy.CastShadow,copy.LocalTransparencyModifier,copy.MaterialVariant = false,0,""
+    if template then
+        copy.Size=Vector3.one*part.Size.Y*1.23
+        copy.CFrame=part.CFrame
+    end
+    return copy,template~=nil
+end
+
+local materialNames = {"ForceField","Glass","Neon","SmoothPlastic"}
+local materials = {}
+for _,name in ipairs(materialNames) do materials[name] = Enum.Material[name] end
+
+local function chamsAppearance(style)
+    local material = materials[style.material] or Enum.Material.SmoothPlastic
+    local transparency = 1 - math.clamp(style.alpha/100,0,1) * (1-math.clamp(style.transparency/100,0,1))
+    return material,transparency
+end
+
+local function setSurface(part,material,color,transparency)
+    part.Material = material
+    part.Color = color
+    part.Reflectance = material == Enum.Material.Glass and 0.7 or 0
+    part.Transparency = transparency
+end
+
+-- Transparent materials must replace the local appearance. Leaving the original
+-- underneath would show the opaque shirt through the ForceField.
+local function conceal(mesh,object)
+    local value = object.LocalTransparencyModifier
+    if value ~= 1 then
+        mesh.original[object] = value
+        object.LocalTransparencyModifier = 1
+    end
+end
+
+local function releaseSurface(mesh)
+    for object,value in pairs(mesh.original) do
+        if object.LocalTransparencyModifier == 1 then object.LocalTransparencyModifier = value end
+    end
+    mesh.fill:Destroy()
 end
 
 local function clearChams(data)
-    if data.shell then
-        data.shell:Destroy()
-        data.shell,data.meshes=nil,nil
-    end
+    if not data.shell then return end
+    for _,mesh in pairs(data.meshes) do releaseSurface(mesh) end
+    data.shell:Destroy()
+    data.shell,data.meshes=nil,nil
 end
 
--- Project an enlarged copy behind the real part. The opaque avatar masks
--- its interior, leaving a screen-size rim instead of a second wash of color.
-local function expand(copy,part,factor)
-    copy.Size=part.Size*factor
-    local mesh=copy:FindFirstChildOfClass("SpecialMesh")
-    if mesh and mesh.MeshType==Enum.MeshType.FileMesh then
-        local original=part:FindFirstChildOfClass("SpecialMesh")
-        if original then mesh.Scale=original.Scale*factor end
-    end
-end
-
--- Baked palettes use the existing fill and rim. No extra geometry or lights.
-local finishes={
-    Rim={
-        material=Enum.Material.SmoothPlastic,reflectance=0,
-        head=rgb(62,0,18),body=rgb(50,0,13),limb=rgb(68,0,18),leg=rgb(41,0,10),
-        glow=rgb(255,0,32),rim=rgb(255,25,60),width=1.065
-    },
-    ["Lavender Ghost"]={
-        material=Enum.Material.SmoothPlastic,reflectance=0.18,density=0.32,
-        head=rgb(194,181,243),body=rgb(142,135,204),limb=rgb(175,164,219),leg=rgb(133,123,197),
-        glow=rgb(180,154,255),rim=rgb(236,224,255),width=1.032
-    },
-    ["Nebula Silk"]={
-        material=Enum.Material.Neon,reflectance=0,
-        head=rgb(81,45,163),body=rgb(42,21,96),limb=rgb(61,35,128),leg=rgb(36,14,85),
-        glow=rgb(106,62,255),rim=rgb(182,151,255)
-    },
-    ForceField={material=Enum.Material.SmoothPlastic,reflectance=0.06,density=1,tintable=true},
-    Glass={material=Enum.Material.SmoothPlastic,reflectance=0.26,density=0.43,tintable=true,width=1.033},
-    Neon={material=Enum.Material.Neon,reflectance=0,tintable=true},
-    ["Pearl Glow"]={
-        material=Enum.Material.Neon,reflectance=0,glow=rgb(164,109,255),
-        head=rgb(157,136,235),body=rgb(120,103,200),limb=rgb(131,112,218),
-        leg=rgb(112,94,194),rim=rgb(248,224,255)
-    },
-    ["Liquid Sky"]={
-        material=Enum.Material.Neon,reflectance=0,glow=rgb(0,166,255),
-        head=rgb(68,173,236),body=rgb(5,91,212),limb=rgb(24,122,225),
-        leg=rgb(12,69,188),rim=rgb(196,255,255)
-    }
-}
--- A single immutable cloud map shared by the preview and all close-up fills.
-local skyImage
-local function bakeSky()
-    local n=128
-    local pixels=buffer.create(n*n*4)
-    for y=0,n-1 do
-        local v=y/(n-1)
-        for x=0,n-1 do
-            local u=x/(n-1)
-            local a=math.cos(u*math.pi*2)
-            local b=math.sin(u*math.pi*2)
-            local h=v+0.08*math.noise(a*0.6,b*0.6,v*2+2.7)
-            local noise=math.noise(a*0.38,b*0.38,h*5.4)
-                +0.52*math.noise(a*0.95,b*0.95,h*12)
-                +0.24*math.noise(a*2.4,b*2.4,h*26)
-                +0.12*math.noise(a*5,b*5,h*56)
-            local mist=math.clamp(0.43+noise*1.18+0.28*math.cos(h*10)-v*0.44,0,1)
-            local shine=math.exp(-v*14)+0.24*math.exp(-math.min(u,1-u)*26)
-            local t=math.clamp(mist+shine,0,1)
-            local i=(y*n+x)*4
-            buffer.writeu8(pixels,i,round(8+247*t*t))
-            buffer.writeu8(pixels,i+1,round(81+174*math.sqrt(t)))
-            buffer.writeu8(pixels,i+2,255)
-            buffer.writeu8(pixels,i+3,round(224*t))
-        end
-    end
-    skyImage=game:GetService("AssetService"):CreateEditableImage({Size=vec(n,n)})
-    skyImage:WritePixelsBuffer(Vector2.zero,vec(n,n),pixels)
-    return Content.fromObject(skyImage)
-end
-
-local skyFaces={Enum.NormalId.Front,Enum.NormalId.Back,Enum.NormalId.Left,Enum.NormalId.Right}
-local pearlMap
-local function bakePearl()
-    local pixels=buffer.create(96*96*4)
-    for y=0,95 do
-        for x=0,95 do
-            local u,v=x/95,y/95
-            local edge=math.min(u,1-u,v,1-v)
-            local strip=math.exp(-((v-0.055)/0.034)^2-((u-0.35)/0.32)^4)
-            local shine=math.min(1,0.82*math.exp(-edge*35)+strip+0.24*math.exp(-v*5))
-            buffer.writeu32(pixels,(y*96+x)*4,16777215+round(shine*255)*16777216)
-        end
-    end
-    pearlMap=game:GetService("AssetService"):CreateEditableImage({Size=vec(96,96)})
-    pearlMap:WritePixelsBuffer(Vector2.zero,vec(96,96),pixels)
-    return Content.fromObject(pearlMap)
-end
--- Each pattern is generated once on first selection and shared by every rig.
--- The body, edges and decals all use the same geometry as the base finishes.
-local patternImages,patternContent={},{}
-local function patternPixel(kind,u,v)
-    local edge=math.min(u,1-u,v,1-v)
-    local bevel=math.exp(-edge*42)
-    local function band(d,w) return math.exp(-(d*d)/(w*w)) end
-    local spec=band(v-0.045,0.022)*band(u-0.36,0.31)
-    if kind=="Rim" then
-        local hot=math.min(1,bevel+0.5*spec)
-        return 255,30+hot*155,70+hot*130,255*math.min(1,hot+0.36*math.exp(-edge*9))
-    elseif kind=="Lavender Ghost" then
-        local line=band(edge-0.052,0.009)+0.5*band(edge-0.098,0.009)
-        local glass=band(u-0.23+0.12*v,0.045)+0.6*band(u-0.82,0.026)
-        return 230,222,255,255*math.min(1,bevel+0.72*line+0.34*glass+spec)
-    elseif kind=="Nebula Silk" then
-        local x,y=u*3.1,v*3.1
-        local warp=math.noise(x,y,0.75)+0.32*math.noise(x*2,y*2,1.6)
-        local n=math.noise(x+warp*1.6,y+warp,0.35)+0.24*math.noise(x*3,y*3,warp)
-        local ridge=band(n,0.086)
-        local silk=math.clamp(0.26+0.56*ridge+0.44*n+0.48*bevel,0,1)
-        return 24+205*silk^1.6,9+181*silk^2,52+203*math.min(1,silk*1.6),215
-    elseif kind=="ForceField" then
-        -- Distance to the nearest edge of a hexagonal cell.
-        local x,y=u*4,v*4
-        local h=1.73205
-        local a,b=x%1-0.5,y%h-h/2
-        local c,d=(x+0.5)%1-0.5,(y+h/2)%h-h/2
-        if c*c+d*d<a*a+b*b then a,b=c,d end
-        local dist=0.5-math.max(math.abs(a),math.abs(a)*0.5+math.abs(b)*0.866025)
-        local field=band(dist,0.032)+0.4*band(v-0.36+0.12*u,0.07)
-        return 159,232,255,math.min(255,24+215*field+198*bevel)
-    elseif kind=="Glass" then
-        local x=u+v*0.67
-        local reflection=0.72*band(x-0.51,0.053)+0.28*band(x-0.63,0.019)+0.31*band(x-1.29,0.14)
-        return 220,249,255,255*math.min(1,reflection+bevel+0.6*spec)
-    end
-    return 255,255,255,255*math.min(1,0.68*bevel+spec+0.22*band(edge-0.05,0.04))
-end
-
-local function bakePattern(kind)
-    local n=96
-    local pixels=buffer.create(n*n*4)
-    for y=0,n-1 do
-        for x=0,n-1 do
-            local r,g,b,a=patternPixel(kind,x/(n-1),y/(n-1))
-            local k=(y*n+x)*4
-            buffer.writeu8(pixels,k,round(r))
-            buffer.writeu8(pixels,k+1,round(g))
-            buffer.writeu8(pixels,k+2,round(b))
-            buffer.writeu8(pixels,k+3,round(a))
-        end
-    end
-    local image=game:GetService("AssetService"):CreateEditableImage({Size=vec(n,n)})
-    patternImages[kind]=image
-    image:WritePixelsBuffer(Vector2.zero,vec(n,n),pixels)
-    return Content.fromObject(image)
-end
-local function textureFor(kind)
-    if patternContent[kind]==nil then
-        local ok,result=pcall(function()
-            if kind=="Pearl Glow" then return bakePearl() end
-            if kind=="Liquid Sky" then return bakeSky() end
-            return bakePattern(kind)
-        end)
-        patternContent[kind]=ok and result or false
-    end
-    return patternContent[kind]
-end
-local function surfaceMap(part,active,opacity,kind)
-    -- Face decals do not wrap a rounded head and leave a hard seam.
-    if part.Name=="Head" then return end
-    local first=part:FindFirstChild("SkyMist")
-    local content=active and textureFor(kind)
-    if not content then
-        if first then
-            for _,v in ipairs(part:GetChildren()) do
-                if v.Name=="SkyMist" then v:Destroy() end
-            end
-        end
-        return
-    end
-    local fade=1-opacity*(kind=="Pearl Glow" and 0.92 or kind=="Liquid Sky" and part.Name:find("Leg") and 0.44 or 1)
-    if first then
-        if math.abs(first.Transparency-fade)>0.001 or first.TextureContent~=content then
-            for _,v in ipairs(part:GetChildren()) do
-                if v.Name=="SkyMist" then v.Transparency=fade; v.TextureContent=content end
-            end
-        end
-        return
-    end
-    for _,face in ipairs(skyFaces) do
-        local decal=Instance.new("Decal")
-        decal.Name="SkyMist"
-        decal.Face=face
-        decal.TextureContent=content
-        decal.Transparency=fade
-        decal.Parent=part
-    end
-end
-
--- Shared soft edge for the preview and nearby bodies. No global bloom changes.
-local glowMap,glowContent,glowTried
-local function glowTexture()
-    if glowTried then return glowContent end
-    glowTried=true
-    local ok,result=pcall(function()
-        local n=96
-        local pixels=buffer.create(n*n*4)
-        for y=0,n-1 do
-            for x=0,n-1 do
-                local dx=math.max(0,math.abs(x-47.5)-21)
-                local dy=math.max(0,math.abs(y-47.5)-21)
-                local d=math.sqrt(dx*dx+dy*dy)
-                local a=math.exp(-d*d/145)
-                buffer.writeu32(pixels,(y*n+x)*4,16777215+round(a*255)*16777216)
-            end
-        end
-        glowMap=game:GetService("AssetService"):CreateEditableImage({Size=vec(n,n)})
-        glowMap:WritePixelsBuffer(Vector2.zero,vec(n,n),pixels)
-        return Content.fromObject(glowMap)
-    end)
-    if ok then glowContent=result end
-    return glowContent
-end
-local function glowLabel(parent)
-    local content=glowTexture()
-    if not content then return end
-    local label=Instance.new("ImageLabel")
-    label.BackgroundTransparency=1
-    label.ImageContent=content
-    label.Size=UDim2.fromScale(1,1)
-    label.Parent=parent
-    return label
-end
-
-local function finish(style,name)
-    local preset=finishes[style.material]
-    if preset then
-        if preset.tintable then
-            local color=style.tint
-            if name=="Head" then color=color:Lerp(white,0.22)
-            elseif name:find("Leg") or name:find("Foot") then color=color:Lerp(black,0.25) end
-            if style.material=="Neon" then color=color:Lerp(black,0.19) end
-            if style.material=="ForceField" then color=color:Lerp(rgb(16,65,178),0.58) end
-            return preset.material,color,preset.reflectance
-        end
-        local color=preset.body
-        if name=="Head" or name=="Handle" then color=preset.head
-        elseif name:find("Leg") or name:find("Foot") then color=preset.leg
-        elseif name:find("Arm") or name:find("Hand") then color=preset.limb end
-        return preset.material,color,preset.reflectance
-    end
-    if style.material~="Satin" then return Enum.Material[style.material],style.tint,0 end
-    local color=style.tint
-    if name=="Head" or name=="Handle" then
-        color=color:Lerp(style.accent,0.32)
-    elseif name:find("Leg") or name:find("Foot") then
-        color=color:Lerp(black,0.24)
-    end
-    return Enum.Material.SmoothPlastic,color,0.12
-end
-
-local function chams(instance,data,style,height)
+local function chams(instance,data,style)
     local cache=bodycache[instance]
-    if not cache then return end
+    local material,transparency=chamsAppearance(style)
+    if not cache or transparency>=1 then return end
+    if data.shell and not data.shell.Parent then clearChams(data) end
     if not data.shell then
         data.shell=Instance.new("Folder")
         data.shell.Name="AtlantaChams"
@@ -3938,110 +3738,40 @@ local function chams(instance,data,style,height)
     end
     if data.shell.Parent~=camera then data.shell.Parent=camera end
     data.lit=true
-    -- Hysteresis prevents repeated cloning at detail boundaries.
-    local fast=style.adaptive
-    data.detail=not fast or height>(data.detail and 62 or 74)
-    local preset=finishes[style.material]
-    data.rims=not fast or height>(data.rims and 24 or 31)
-    local edge=preset and preset.rim or style.accent
-    local rimAlpha=math.min(1,style.rimStrength/100*(preset and 1.35 or 1))*style.alpha/100
-    local alpha=style.alpha*style.opacity/10000
-    local eye=camera.CFrame.Position
-    local pixel=2*math.tan(math.rad(camera.FieldOfView)*0.5)/math.max(1,camera.ViewportSize.Y)
     for _,part in ipairs(cache.surfaces) do
         if not part.Parent or part.Name=="HumanoidRootPart" or part.Transparency>=1 then continue end
         if not style.accessories and part.Parent:IsA("Accessory") then continue end
         local mesh=data.meshes[part]
         if not mesh then
-            local fill=surface(part)
+            if part.LocalTransparencyModifier>=1 then continue end
+            local fill,classicHead=surface(part)
             if not fill then continue end
-            mesh={fill=fill}
+            mesh={fill=fill,original={},classicHead=classicHead}
             data.meshes[part]=mesh
             fill.Parent=data.shell
         end
         mesh.frame=data.frame
         local fill=mesh.fill
-        local cf=part.CFrame
-        local resized=mesh.size~=part.Size
-        if resized then
+        if mesh.size~=part.Size then
             mesh.size=part.Size
-            mesh.radius=math.max(0.1,mesh.size.Magnitude*0.5)
-            expand(fill,part,part.Name=="Handle" and 1.055 or 1.035)
+            fill.Size=mesh.classicHead and Vector3.one*mesh.size.Y*1.23 or mesh.size
         end
-        local moved=mesh.cf~=cf
-        -- Bias the shell slightly toward the viewer to cover coplanar surfaces.
-        if moved or mesh.fillEye~=eye then
-            mesh.cf,mesh.fillEye=cf,eye
-            local delta=eye-cf.Position
-            fill.CFrame=cf+delta*(0.025/math.max(delta.Magnitude,1))
+        fill.CFrame=part.CFrame
+        if mesh.material~=material or mesh.color~=style.tint or mesh.transparency~=transparency then
+            setSurface(fill,material,style.tint,transparency)
+            mesh.material,mesh.color,mesh.transparency=material,style.tint,transparency
         end
-        if mesh.detail~=data.detail or mesh.alpha~=alpha or mesh.color~=style.tint or mesh.material~=style.material or mesh.accent~=style.accent then
-            mesh.alpha,mesh.color,mesh.material,mesh.accent=alpha,style.tint,style.material,style.accent
-            mesh.detail=data.detail
-            fill.Material,fill.Color,fill.Reflectance=finish(style,part.Name)
-            fill.Transparency=1-alpha*(preset and preset.density or 1)
-            surfaceMap(fill,preset and data.detail and part.Name~="Handle",alpha,style.material)
-        end
-        -- Only one soft halo per visible character, depth tested with the scene.
-        if preset and style.rim and rimAlpha>0 and (part.Name=="Torso" or part.Name=="UpperTorso") then
-            if not mesh.halo and glowTexture() then
-                local gui=Instance.new("BillboardGui")
-                gui.Name="SoftRim"
-                gui.Adornee=fill
-                gui.Size=UDim2.new(6.4,9,8.2,9)
-                gui.StudsOffsetWorldSpace=Vector3.new(0,-0.45,0)
-                gui.LightInfluence=0
-                gui.AlwaysOnTop=false
-                mesh.halo=glowLabel(gui)
-                gui.Parent=fill
+        conceal(mesh,part)
+        if mesh.scan~=cache.nextScan then
+            mesh.scan=cache.nextScan
+            for _,child in ipairs(part:GetChildren()) do
+                if child:IsA("Decal") then conceal(mesh,child) end
             end
-            if mesh.halo and (mesh.glow~=(preset.glow or style.tint) or mesh.strength~=rimAlpha) then
-                mesh.glow,mesh.strength=preset.glow or style.tint,rimAlpha
-                mesh.halo.ImageColor3=mesh.glow
-                mesh.halo.ImageTransparency=1-0.48*rimAlpha
-            end
-        elseif mesh.halo then
-            mesh.halo.Parent:Destroy()
-            mesh.halo,mesh.glow=nil,nil
-        end
-        if data.rims and style.rim and style.rimStrength>0 and (data.detail or part.Name~="Handle") then
-            if not mesh.rim then
-                mesh.rim=fill:Clone()
-                local duplicate=mesh.rim:FindFirstChild("SoftRim")
-                if duplicate then duplicate:Destroy() end
-                surfaceMap(mesh.rim,false,0)
-                mesh.rim.Material=preset and Enum.Material.Neon or Enum.Material.SmoothPlastic
-                mesh.rim.Reflectance=0
-                mesh.rim.Parent=data.shell
-            end
-            if mesh.rimPreset~=preset then
-                mesh.rimPreset=preset
-                mesh.rim.Material=preset and Enum.Material.Neon or Enum.Material.SmoothPlastic
-                mesh.scale=nil
-            end
-            if mesh.scale and not moved and not resized and mesh.eye==eye and mesh.pixel==pixel and mesh.edge==edge and mesh.edgeAlpha==rimAlpha then continue end
-            mesh.eye,mesh.pixel=eye,pixel
-            local ray=cf.Position-eye
-            local depth=math.max(0.1,ray.Magnitude)
-            local shift=1+mesh.radius*1.15/depth
-            local scale=shift*(1.018+math.clamp(pixel*depth*(preset and 2.7 or 1.8)/mesh.radius,0.025,0.19))
-            if resized or not mesh.scale or math.abs(scale-mesh.scale)>0.002 then
-                expand(mesh.rim,part,scale)
-                mesh.scale=scale
-            end
-            mesh.rim.CFrame=cf+ray*(shift-1)
-            if mesh.edge~=edge then mesh.edge=edge; mesh.rim.Color=edge end
-            local opacity=rimAlpha
-            if mesh.edgeAlpha~=opacity then mesh.edgeAlpha=opacity; mesh.rim.Transparency=1-opacity end
-        elseif mesh.rim then
-            mesh.rim:Destroy()
-            mesh.rim,mesh.scale,mesh.edge,mesh.edgeAlpha=nil,nil,nil,nil
         end
     end
     for part,mesh in pairs(data.meshes) do
         if mesh.frame~=data.frame then
-            mesh.fill:Destroy()
-            if mesh.rim then mesh.rim:Destroy() end
+            releaseSurface(mesh)
             data.meshes[part]=nil
         end
     end
@@ -4130,8 +3860,8 @@ local function drawOverlay(instance,data,player,humanoid,root,studs,low,high)
     if b.X <= a.X or b.Y <= a.Y then return end
     local x = round((a.X+b.X)/2)
     if data.box and esplib.box.enabled then box(data, a, b) end
-    if data.box and style.highlight and not data.sampleHealth and (style.opacity>0 or style.rim and style.rimStrength>0) and style.alpha>0 then
-        chams(instance,data,style,b.Y-a.Y)
+    if data.box and style.highlight and not data.sampleHealth and style.alpha>0 then
+        chams(instance,data,style)
     end
     local hp = esplib.healthbar
     if data.healthbar and hp.enabled and (data.sampleHealth or (humanoid and humanoid.MaxHealth > 0)) then
@@ -4343,22 +4073,20 @@ local function mountPreview()
     local cam = Instance.new("Camera")
     cam.FieldOfView = 32
     cam.Parent = scene
-    local function layer(name, z, expand)
+    local function layer(name, z)
         local v = Instance.new("ViewportFrame")
         v.Name, v.ZIndex = name, 21+z
         v.BackgroundTransparency = 1
         v.AnchorPoint, v.Position = vec(0.5,0.5), UDim2.fromScale(0.5,0.5)
-        v.Size = UDim2.fromScale(expand,expand)
+        v.Size = UDim2.fromScale(1,1)
         v.CurrentCamera = cam
         v.Ambient = rgb(205,205,205)
         v.LightDirection = Vector3.new(-0.5,-1,-0.5)
         v.Parent = scene
         return v
     end
-    local halos={}
-    local rim = layer("Outline",1,1.035)
-    local body = layer("Avatar",2,1)
-    local tint = layer("Highlight",3,1)
+    local body = layer("Avatar",2)
+    local tint = layer("Chams",3)
     local data = {objects={},frame=0,box=true,healthbar=true,name=true,distance=true,tracer=true}
     local player = players.LocalPlayer
     -- Canonical R6 proportions and a fixed pose, independent of the live rig.
@@ -4387,9 +4115,15 @@ local function mountPreview()
         part(side.." Leg",Vector3.new(1,2,1),CFrame.new(sign*0.54,-1.5,0)*CFrame.Angles(-0.13*sign,0,sign*0.04),rgb(48,52,65))
     end
     local mask=char:Clone()
-    for _,p in ipairs(mask:GetChildren()) do p.Color=white end
+    if headTemplate(head) then
+        local replacement=surface(head)
+        if replacement then
+            mask.Head:Destroy()
+            replacement.Parent=mask
+        end
+    end
+    local previewParts=mask:GetChildren()
     mask.Parent=tint
-    mask:Clone().Parent=rim
     local face=Instance.new("Decal")
     face.Texture,face.Parent="rbxasset://textures/face.png",head
     local humanoid=Instance.new("Humanoid")
@@ -4436,67 +4170,26 @@ local function mountPreview()
         local cf = CFrame.Angles(0,angle,0)*CFrame.new(0,0,radius)
         cam.CFrame = cf
         data.eye=cf.Position
+        local material,transparency=chamsAppearance(style)
+        local lit = style.enabled and style.highlight and transparency<1
+        body.Visible,tint.Visible = not lit,lit
         if not style.enabled then
-            for _,layerView in ipairs({body,tint,rim}) do layerView.Position=UDim2.fromScale(0.5,0.5) end
+            body.Position=UDim2.fromScale(0.5,0.5)
+            return
         end
-        local lit = style.enabled and style.highlight
-        rim.Visible, tint.Visible = lit and style.rim, lit
-        local preset=finishes[style.material]
-        rim.ImageColor3 = preset and preset.rim or style.accent
-        local opacity=style.alpha*style.opacity/10000
-        tint.ImageTransparency=1-opacity
-        body.ImageTransparency=lit and style.material=="Lavender Ghost" and opacity*0.85 or 0
-        local sky=style.material=="Liquid Sky"
-        rim.ImageTransparency=1-math.min(1,style.rimStrength/100*(preset and 1.35 or 1))*style.alpha/100
-        if preview.material~=style.material or preview.color~=style.tint or preview.accent~=style.accent then
-            preview.color,preview.accent=style.tint,style.accent
-            preview.material=style.material
-            local scale=preset and (preset.width or 1.055) or 1.035
-            tint.Ambient=rgb(205,205,205)
-            tint.ImageColor3=sky and rgb(230,230,255) or style.material=="Pearl Glow" and rgb(224,220,255) or white
-            rim.Ambient=preset and white or rgb(205,205,205)
-            if preset and not halos[1] and glowTexture() then
-                for i=1,6 do
-                    local halo=glowLabel(scene)
-                    halo.ZIndex=21
-                    halo.AnchorPoint=vec(0.5,0.5)
-                    halos[i]=halo
-                end
-            end
-            rim.Size=UDim2.fromScale(scale,scale)
-            for _,p in ipairs(mask:GetChildren()) do
-                p.Material,p.Color,p.Reflectance=finish(style,p.Name)
-                p.Transparency=1-(preset and preset.density or 1)
-                surfaceMap(p,preset,1,style.material)
-            end
+        if lit and (preview.material~=material or preview.color~=style.tint or preview.transparency~=transparency) then
+            preview.material,preview.color,preview.transparency=material,style.tint,transparency
+            for _,p in ipairs(previewParts) do setSurface(p,material,style.tint,transparency) end
         end
-        for _,halo in ipairs(halos) do
-            halo.Visible=lit and style.rim and preset~=nil
-            if preset then
-                halo.ImageColor3=preset.glow or style.tint
-                halo.ImageTransparency=1-0.59*(1-rim.ImageTransparency)
-            end
-        end
-        if not style.enabled then return end
         local inset = game:GetService("GuiService"):GetGuiInset()
         local start = scene.AbsolutePosition + inset
         data.clipStart, data.clipEnd = start+vec(4,4), start+area-vec(4,4)
         local center = start + area/2
         local low, high = vec(1e6,1e6),vec(-1e6,-1e6)
-        local lo,hi
-        for i, point in ipairs(points) do
+        for _,point in ipairs(points) do
             local p = cf:PointToObjectSpace(point)
             local pixel = vec(p.X,-p.Y)*(focal/-p.Z)
             low, high = low:Min(pixel), high:Max(pixel)
-            if preset and rim.Visible and halos[1] then
-                if i%8==1 then lo,hi=pixel,pixel end
-                lo,hi=lo:Min(pixel),hi:Max(pixel)
-                if i%8==0 then
-                    local halo=halos[i/8]
-                    halo.Size=UDim2.fromOffset((hi.X-lo.X)*1.45+26,(hi.Y-lo.Y)*1.45+26)
-                    halo.Position=UDim2.new(0.5,(hi.X+lo.X)/2,0.5,(hi.Y+lo.Y)/2)
-                end
-            end
         end
         local margin = (high-low)*(padding-1)*0.5
         local half = area/2
@@ -4510,12 +4203,8 @@ local function mountPreview()
         local dy = adjust(above-half.Y-low.Y+margin.Y-esplib.offset.Y,
             half.Y-below-high.Y-margin.Y-esplib.offset.Y)
         local shift = vec(round(dx),round(dy))
-        for _,layerView in ipairs({body,tint,rim}) do
-            layerView.Position = UDim2.new(0.5,shift.X,0.5,shift.Y)
-        end
-        if preset and rim.Visible then
-            for _,halo in ipairs(halos) do halo.Position+=UDim2.fromOffset(shift.X,shift.Y) end
-        end
+        body.Position = UDim2.new(0.5,shift.X,0.5,shift.Y)
+        tint.Position = body.Position
         local offset = base + shift
         local a,b = low-margin+offset, high+margin+offset
         local from = esplib.tracer.from
@@ -4707,7 +4396,7 @@ function espfunctions.show_settings()
         swatch(hp,"hpColor","Health Color",profile.healthbar,"fill")
         swatch(hp,"hpOutline","Health Outline",profile.healthbar,"outline")
         toggle("dynamic","Color by Health")
-        toggle("armor","Armor Bar")
+        swatch(toggle("armor","Armor Bar"),"accent","Armor Color")
         swatch(toggle("names","Name Tag",profile.name,"enabled"),"title","Name Color",profile.name,"fill")
         toggle("display","Use Display Name")
         swatch(toggle("weapon","Weapon Icon"),"toolColor","Tool Color",style,"weaponColor")
@@ -4720,13 +4409,10 @@ function espfunctions.show_settings()
         section=appearance
         syncToggle(section,"overlay_sync")
         slide("alpha","Overlay Opacity (%)",0,100)
-        swatch(toggle("highlight","Chams"),"tint","Chams Fill")
-        choice("material","Material",{"Satin","Pearl Glow","Liquid Sky","Rim","Lavender Ghost","Nebula Silk","SmoothPlastic","Neon","Glass","ForceField"})
-        slide("opacity","Chams Opacity (%)",0,100)
-        swatch(toggle("rim","Rim Light"),"accent","Rim Color")
-        slide("rimStrength","Rim Strength (%)",0,100)
+        swatch(toggle("highlight","Chams"),"tint","Chams Color")
+        choice("material","Material",materialNames)
+        slide("transparency","Chams Transparency (%)",0,100)
         toggle("accessories","Include Accessories")
-        toggle("adaptive","Adaptive Chams")
         swatch(toggle("skeleton","Skeleton"),"boneColor","Skeleton Color")
         toggle("boneOutline","Skeleton Outline")
         slide("boneWidth","Bone Thickness",1,4)
@@ -4759,6 +4445,14 @@ function espfunctions.show_settings()
             local values={}
             for key,value in pairs(cfg.values) do
                 if key:sub(1,#flags)==flags then values[key]=value end
+            end
+            -- Older slots used opacity and could reference a removed finish.
+            local materialKey=flags.."material"
+            if values[materialKey] and not materials[values[materialKey]] then
+                values[materialKey]="SmoothPlastic"
+            end
+            if not values[flags.."transparency"] and type(values[flags.."opacity"])=="number" then
+                values[flags.."transparency"]=100-math.clamp(values[flags.."opacity"],0,100)
             end
             setSync(false)
             ui:load_config(http:JSONEncode(values))
@@ -4796,6 +4490,8 @@ function espfunctions.show_settings()
     window.open_players = firstTab.open_tab
     window.set_sync = setSync
     window.set_material = ui.config_flags.esp_Players_material
+    window.set_chams_color = ui.config_flags.esp_Players_tint
+    window.set_chams_transparency = ui.config_flags.esp_Players_transparency
     keyConnection = user_input_service.InputBegan:Connect(function(input, consumed)
         if not consumed and input.KeyCode == Enum.KeyCode.RightShift then
             if user_input_service:IsKeyDown(Enum.KeyCode.LeftControl) or user_input_service:IsKeyDown(Enum.KeyCode.RightControl) then
@@ -4818,15 +4514,6 @@ function espfunctions.unload()
 
     if renderKey then run_service:UnbindFromRenderStep(renderKey); renderKey = nil end
     for instance in pairs(espinstances) do espfunctions.remove(instance) end
-    for _,image in pairs(patternImages) do image:Destroy() end
-    table.clear(patternImages)
-    table.clear(patternContent)
-    if pearlMap then pearlMap:Destroy() end
-    pearlMap=nil
-    if glowMap then glowMap:Destroy() end
-    glowMap,glowContent,glowTried=nil,nil,nil
-    if skyImage then skyImage:Destroy() end
-    skyImage=nil
 end
 
 espfunctions.get_bounds = function(instance, currentCamera)
