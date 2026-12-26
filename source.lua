@@ -3728,6 +3728,39 @@ local function makeVeins()
     return Content.fromObject(veinImage)
 end
 
+-- ForceField remains translucent at zero transparency. Tint only the inside,
+-- and let the breathing toggle return to the unmodified native surface.
+local function breatheFill(state,part,enabled,opacity)
+    local inner=state.inner
+    if not enabled or part.Name=="Handle" then
+        if inner then inner:Destroy(); state.inner=nil; state.innerSize=nil end
+        return
+    end
+    if not inner then
+        inner=part:Clone()
+        for _,child in ipairs(inner:GetChildren()) do
+            if not child:IsA("SpecialMesh") then child:Destroy() end
+        end
+        inner.Name="BreathTint"
+        inner.Material=Enum.Material.SmoothPlastic
+        inner.CanCollide,inner.CanQuery,inner.CanTouch,inner.CastShadow=false,false,false,false
+        inner.Anchored=true
+        inner.Parent=part
+        state.inner=inner
+        state.innerAlpha=nil
+    end
+    if state.innerSize~=part.Size then
+        inner.Size=part.Size*.98
+        state.innerSize=part.Size
+    end
+    inner.CFrame=part.CFrame
+    local alpha=1-opacity*(.17+.36*wave)
+    if state.innerAlpha~=alpha or state.innerColor~=part.Color then
+        inner.Transparency,inner.Color=alpha,part.Color
+        state.innerAlpha,state.innerColor=alpha,part.Color
+    end
+end
+
 local function animateVeins(state,part,enabled,opacity)
     if not enabled or phase>=breath.duration then
         if state.active then
@@ -3845,6 +3878,7 @@ local function chams(instance,data,style,height)
             setSurface(fill,material,color,transparency,reflectance)
             mesh.material,mesh.color,mesh.transparency,mesh.reflectance=material,color,transparency,reflectance
         end
+        breatheFill(mesh,fill,material==Enum.Material.ForceField and style.breathing,1-transparency)
         animateVeins(mesh,fill,material==Enum.Material.ForceField and style.breathing and height>=45,1-transparency)
         conceal(mesh,part)
         if mesh.scan~=cache.nextScan then
@@ -4279,6 +4313,7 @@ local function mountPreview()
             for _,p in ipairs(previewParts) do setSurface(p,material,color,transparency,reflectance) end
         end
         for p,state in pairs(veinStates) do
+            breatheFill(state,p,lit and material==Enum.Material.ForceField and style.breathing,1-transparency)
             animateVeins(state,p,lit and material==Enum.Material.ForceField and style.breathing,1-transparency)
         end
         local inset = game:GetService("GuiService"):GetGuiInset()
