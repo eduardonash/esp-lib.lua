@@ -3517,7 +3517,8 @@ local style = {
     enabled = true, thickness=1, scale=100, alpha=100, armor=false, skeleton=false, visibleOnly=false, team = false, range = 0, font = "Pixel", stroke = true,
     gap = 4, leading = 2, barGap = 3, width = 2, dynamic = true,
     weapon = false, state = options.showSettings == true, display = false, units = "Meters",
-    material="ForceField", breathing=true, transparency=0, reflectance=70, accessories=true, boneColor=white, boneWidth=2, boneOutline=true,
+    material="ForceField", breathing=true, breathIntensity=100, breathSpeed=100, veins=true,
+    transparency=0, reflectance=70, accessories=true, boneColor=white, boneWidth=2, boneOutline=true,
     highlight = options.showSettings == true, shade = 0,
     accent = rgb(148,191,255), tint = rgb(230,203,255), weaponColor = white,
     flagColor = white, dead = false, flagSize = 11,
@@ -3691,18 +3692,25 @@ for _,name in ipairs(materialNames) do materials[name] = Enum.Material[name] end
 
 -- Shared clock and one cached, transparent vein map for both renderers.
 local breath = {seconds=5, dim=.28, lift=.34, fade=.28, interval=9, duration=3, speed=.42}
-local lastStep,wave,phase=-1,0,0
-local function breathingTint(color,transparency)
-    local step=math.floor(os.clock()*30)
-    if step~=lastStep then
-        lastStep=step
-        local t=step/30
-        wave=.5-.5*math.cos(2*math.pi*t/breath.seconds)
-        phase=t%breath.interval
+local lastStep,phase=-1,0
+local clocks={}
+local function breathingTint(style,color,transparency,strength)
+    -- Integrate elapsed time so changing speed never jumps to a new phase.
+    local clock=clocks[style]
+    if not clock then
+        clock={step=lastStep,cycle=0,wave=0}
+        clocks[style]=clock
     end
-    local tint=color:Lerp(Color3.new(),breath.dim*(1-wave))
-    tint=tint:Lerp(Color3.new(1,1,1),breath.lift*wave)
-    return tint,transparency+(1-transparency)*breath.fade*(1-wave)
+    if clock.step~=lastStep then
+        clock.cycle=(clock.cycle+(lastStep-clock.step)*style.breathSpeed/(3000*breath.seconds))%1
+        clock.step=lastStep
+        clock.wave=.5-.5*math.cos(2*math.pi*clock.cycle)
+    end
+    local wave=clock.wave
+    local tint=color:Lerp(Color3.new(),breath.dim*(1-wave)*strength)
+    tint=tint:Lerp(Color3.new(1,1,1),breath.lift*wave*strength)
+    local fade=transparency+(1-transparency)*breath.fade*(1-wave)*strength
+    return tint,fade,(.17+.36*wave)*strength
 end
 
 local veinImage,veinMap
@@ -3730,9 +3738,9 @@ end
 
 -- ForceField remains translucent at zero transparency. Tint only the inside,
 -- and let the breathing toggle return to the unmodified native surface.
-local function breatheFill(state,part,enabled,opacity)
+local function breatheFill(state,part,strength,opacity)
     local inner=state.inner
-    if not enabled or part.Name=="Handle" then
+    if strength<=0 or part.Name=="Handle" then
         if inner then inner:Destroy(); state.inner=nil; state.innerSize=nil end
         return
     end
@@ -3754,7 +3762,7 @@ local function breatheFill(state,part,enabled,opacity)
         state.innerSize=part.Size
     end
     inner.CFrame=part.CFrame
-    local alpha=1-opacity*(.17+.36*wave)
+    local alpha=1-opacity*strength
     if state.innerAlpha~=alpha or state.innerColor~=part.Color then
         inner.Transparency,inner.Color=alpha,part.Color
         state.innerAlpha,state.innerColor=alpha,part.Color
@@ -3806,10 +3814,15 @@ local function chamsAppearance(style)
     local transparency = 1 - math.clamp(style.alpha/100,0,1) * (1-math.clamp(style.transparency/100,0,1))
     local reflectance = material == Enum.Material.Glass and math.clamp(style.reflectance/100,0,1) or 0
     local tint=style.tint
-    if material==Enum.Material.ForceField and style.breathing then
-        tint,transparency=breathingTint(tint,transparency)
+    local fillStrength=0
+    if material==Enum.Material.ForceField then
+        lastStep=math.floor(os.clock()*30)
+        phase=(lastStep/30)%breath.interval
+        if style.breathing and style.breathIntensity>0 then
+            tint,transparency,fillStrength=breathingTint(style,tint,transparency,math.clamp(style.breathIntensity/100,0,1.5))
+        end
     end
-    return material,transparency,reflectance,tint
+    return material,transparency,reflectance,tint,fillStrength
 end
 
 local function setSurface(part,material,color,transparency,reflectance)
@@ -3845,7 +3858,7 @@ end
 
 local function chams(instance,data,style,height)
     local cache=bodycache[instance]
-    local material,transparency,reflectance,color=chamsAppearance(style)
+    local material,transparency,reflectance,color,fillStrength=chamsAppearance(style)
     if not cache or transparency>=1 then return end
     if data.shell and not data.shell.Parent then clearChams(data) end
     if not data.shell then
@@ -3878,8 +3891,8 @@ local function chams(instance,data,style,height)
             setSurface(fill,material,color,transparency,reflectance)
             mesh.material,mesh.color,mesh.transparency,mesh.reflectance=material,color,transparency,reflectance
         end
-        breatheFill(mesh,fill,material==Enum.Material.ForceField and style.breathing,1-transparency)
-        animateVeins(mesh,fill,material==Enum.Material.ForceField and style.breathing and height>=45,1-transparency)
+        breatheFill(mesh,fill,fillStrength,1-transparency)
+        animateVeins(mesh,fill,material==Enum.Material.ForceField and style.veins and height>=45,1-transparency)
         conceal(mesh,part)
         if mesh.scan~=cache.nextScan then
             mesh.scan=cache.nextScan
@@ -4301,7 +4314,7 @@ local function mountPreview()
         local cf = CFrame.Angles(0,angle,0)*CFrame.new(0,0,radius)
         cam.CFrame = cf
         data.eye=cf.Position
-        local material,transparency,reflectance,color=chamsAppearance(style)
+        local material,transparency,reflectance,color,fillStrength=chamsAppearance(style)
         local lit = style.enabled and style.highlight and transparency<1
         body.Visible,tint.Visible = not lit,lit
         if not style.enabled then
@@ -4313,8 +4326,8 @@ local function mountPreview()
             for _,p in ipairs(previewParts) do setSurface(p,material,color,transparency,reflectance) end
         end
         for p,state in pairs(veinStates) do
-            breatheFill(state,p,lit and material==Enum.Material.ForceField and style.breathing,1-transparency)
-            animateVeins(state,p,lit and material==Enum.Material.ForceField and style.breathing,1-transparency)
+            breatheFill(state,p,lit and fillStrength or 0,1-transparency)
+            animateVeins(state,p,lit and material==Enum.Material.ForceField and style.veins,1-transparency)
         end
         local inset = game:GetService("GuiService"):GetGuiInset()
         local start = scene.AbsolutePosition + inset
@@ -4557,12 +4570,15 @@ function espfunctions.show_settings()
         end
         local palette=newPalette()
         local rainbowFlag=flags.."tint_RAINBOW_FLAG"
+        local function showMaterialControls(value)
+            g.controls.reflectance.set_element_visible(value=="Glass")
+            for _,id in ipairs({"breathing","breathIntensity","breathSpeed","veins"}) do
+                g.controls[id].set_element_visible(value=="ForceField")
+            end
+        end
         local function selectMaterial(value)
             if not materials[value] then return end
-            if g.controls.reflectance then
-                g.controls.reflectance.set_element_visible(value=="Glass")
-                g.controls.breathing.set_element_visible(value=="ForceField")
-            end
+            if g.controls.veins then showMaterialControls(value) end
             if value==style.material then return end
             local current=palette[style.material] or palette.SmoothPlastic
             current.color=(g.saved.tint or style.tint):ToHex()
@@ -4585,9 +4601,11 @@ function espfunctions.show_settings()
             default=style.material,callback=selectMaterial})
         slide("transparency","Chams Transparency (%)",0,100)
         slide("reflectance","Glass Reflectance (%)",0,100)
-        g.controls.reflectance.set_element_visible(style.material=="Glass")
         toggle("breathing","ForceField Breathing")
-        g.controls.breathing.set_element_visible(style.material=="ForceField")
+        slide("breathIntensity","Breathing Intensity (%)",0,150)
+        slide("breathSpeed","Breathing Speed (%)",25,300)
+        toggle("veins","White Veins")
+        showMaterialControls(style.material)
         toggle("accessories","Include Accessories")
         swatch(toggle("skeleton","Skeleton"),"boneColor","Skeleton Color")
         toggle("boneOutline","Skeleton Outline")
@@ -4638,6 +4656,9 @@ function espfunctions.show_settings()
             local selected=values[materialKey] or style.material
             values[materialKey]=nil
             values[flags.."reflectance"]=values[flags.."reflectance"] or 70
+            values[flags.."breathIntensity"]=values[flags.."breathIntensity"] or 100
+            values[flags.."breathSpeed"]=values[flags.."breathSpeed"] or 100
+            if values[flags.."veins"]==nil then values[flags.."veins"]=values[flags.."breathing"]~=false end
             setSync(false)
             g.controls.material.set(selected)
             palette=newPalette()
@@ -4687,6 +4708,9 @@ function espfunctions.show_settings()
     window.set_chams_color = ui.config_flags.esp_Players_tint
     window.set_chams_transparency = ui.config_flags.esp_Players_transparency
     window.set_tracers = ui.config_flags.esp_Players_lines
+    window.set_breath_intensity = ui.config_flags.esp_Players_breathIntensity
+    window.set_breath_speed = ui.config_flags.esp_Players_breathSpeed
+    window.set_veins = ui.config_flags.esp_Players_veins
     window.set_breathing = ui.config_flags.esp_Players_breathing
     window.set_glass_reflectance = ui.config_flags.esp_Players_reflectance
     keyConnection = user_input_service.InputBegan:Connect(function(input, consumed)
