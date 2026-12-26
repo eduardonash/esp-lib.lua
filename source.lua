@@ -3517,7 +3517,7 @@ local style = {
     enabled = true, thickness=1, scale=100, alpha=100, armor=false, skeleton=false, visibleOnly=false, team = false, range = 0, font = "Pixel", stroke = true,
     gap = 4, leading = 2, barGap = 3, width = 2, dynamic = true,
     weapon = false, state = options.showSettings == true, display = false, units = "Meters",
-    material="ForceField", transparency=0, accessories=true, boneColor=white, boneWidth=2, boneOutline=true,
+    material="ForceField", transparency=0, reflectance=70, accessories=true, boneColor=white, boneWidth=2, boneOutline=true,
     highlight = options.showSettings == true, shade = 0,
     accent = rgb(148,191,255), tint = rgb(230,203,255), weaponColor = white,
     flagColor = white, dead = false, flagSize = 11,
@@ -3692,13 +3692,14 @@ for _,name in ipairs(materialNames) do materials[name] = Enum.Material[name] end
 local function chamsAppearance(style)
     local material = materials[style.material] or Enum.Material.SmoothPlastic
     local transparency = 1 - math.clamp(style.alpha/100,0,1) * (1-math.clamp(style.transparency/100,0,1))
-    return material,transparency
+    local reflectance = material == Enum.Material.Glass and math.clamp(style.reflectance/100,0,1) or 0
+    return material,transparency,reflectance
 end
 
-local function setSurface(part,material,color,transparency)
+local function setSurface(part,material,color,transparency,reflectance)
     part.Material = material
     part.Color = color
-    part.Reflectance = material == Enum.Material.Glass and 0.7 or 0
+    part.Reflectance = reflectance
     part.Transparency = transparency
 end
 
@@ -3728,7 +3729,7 @@ end
 
 local function chams(instance,data,style)
     local cache=bodycache[instance]
-    local material,transparency=chamsAppearance(style)
+    local material,transparency,reflectance=chamsAppearance(style)
     if not cache or transparency>=1 then return end
     if data.shell and not data.shell.Parent then clearChams(data) end
     if not data.shell then
@@ -3757,9 +3758,9 @@ local function chams(instance,data,style)
             fill.Size=mesh.classicHead and Vector3.one*mesh.size.Y*1.23 or mesh.size
         end
         fill.CFrame=part.CFrame
-        if mesh.material~=material or mesh.color~=style.tint or mesh.transparency~=transparency then
-            setSurface(fill,material,style.tint,transparency)
-            mesh.material,mesh.color,mesh.transparency=material,style.tint,transparency
+        if mesh.material~=material or mesh.color~=style.tint or mesh.transparency~=transparency or mesh.reflectance~=reflectance then
+            setSurface(fill,material,style.tint,transparency,reflectance)
+            mesh.material,mesh.color,mesh.transparency,mesh.reflectance=material,style.tint,transparency,reflectance
         end
         conceal(mesh,part)
         if mesh.scan~=cache.nextScan then
@@ -4170,16 +4171,16 @@ local function mountPreview()
         local cf = CFrame.Angles(0,angle,0)*CFrame.new(0,0,radius)
         cam.CFrame = cf
         data.eye=cf.Position
-        local material,transparency=chamsAppearance(style)
+        local material,transparency,reflectance=chamsAppearance(style)
         local lit = style.enabled and style.highlight and transparency<1
         body.Visible,tint.Visible = not lit,lit
         if not style.enabled then
             body.Position=UDim2.fromScale(0.5,0.5)
             return
         end
-        if lit and (preview.material~=material or preview.color~=style.tint or preview.transparency~=transparency) then
-            preview.material,preview.color,preview.transparency=material,style.tint,transparency
-            for _,p in ipairs(previewParts) do setSurface(p,material,style.tint,transparency) end
+        if lit and (preview.material~=material or preview.color~=style.tint or preview.transparency~=transparency or preview.reflectance~=reflectance) then
+            preview.material,preview.color,preview.transparency,preview.reflectance=material,style.tint,transparency,reflectance
+            for _,p in ipairs(previewParts) do setSurface(p,material,style.tint,transparency,reflectance) end
         end
         local inset = game:GetService("GuiService"):GetGuiInset()
         local start = scene.AbsolutePosition + inset
@@ -4410,8 +4411,46 @@ function espfunctions.show_settings()
         syncToggle(section,"overlay_sync")
         slide("alpha","Overlay Opacity (%)",0,100)
         swatch(toggle("highlight","Chams"),"tint","Chams Color")
-        choice("material","Material",materialNames)
+        -- Older slots store just the active look in the normal controls.
+        -- Save the other materials alongside those flags.
+        local function newPalette()
+            return {
+                ForceField={color="E6CBFF",transparency=0},
+                Glass={color="C9E7FF",transparency=36},
+                Neon={color="FF285A",transparency=0},
+                SmoothPlastic={color="37DEAE",transparency=0},
+            }
+        end
+        local palette=newPalette()
+        local rainbowFlag=flags.."tint_RAINBOW_FLAG"
+        local function selectMaterial(value)
+            if not materials[value] then return end
+            if g.controls.reflectance then
+                g.controls.reflectance.set_element_visible(value=="Glass")
+            end
+            if value==style.material then return end
+            local current=palette[style.material] or palette.SmoothPlastic
+            current.color=(g.saved.tint or style.tint):ToHex()
+            current.transparency=style.transparency
+            current.rainbow=g.rainbows[rainbowFlag] or ui.flags[rainbowFlag] or false
+            style.material=value
+            local nextLook=palette[value]
+            local color=Color3.fromHex(nextLook.color)
+            if synced then
+                -- Theme sync is a temporary override of the selected material.
+                g.saved.tint=color
+                g.rainbows[rainbowFlag]=nextLook.rainbow or nil
+            else
+                ui.config_flags[rainbowFlag](nextLook.rainbow==true)
+                g.controls.tint.set(color,1)
+            end
+            g.controls.transparency.set(nextLook.transparency)
+        end
+        g.controls.material=section:dropdown({name="Material",flag=flags.."material",items=materialNames,
+            default=style.material,callback=selectMaterial})
         slide("transparency","Chams Transparency (%)",0,100)
+        slide("reflectance","Glass Reflectance (%)",0,100)
+        g.controls.reflectance.set_element_visible(style.material=="Glass")
         toggle("accessories","Include Accessories")
         swatch(toggle("skeleton","Skeleton"),"boneColor","Skeleton Color")
         toggle("boneOutline","Skeleton Outline")
@@ -4437,7 +4476,10 @@ function espfunctions.show_settings()
                         values[flags..id]=typeof(value)=="Color3" and {Color=value:ToHex(),Transparency=1} or value
                     end
                 end
-                writefile(path,http:JSONEncode({sync=synced,values=values}))
+                local inactive=table.clone(palette)
+                inactive[style.material]=nil
+                if synced then values[rainbowFlag]=g.rainbows[rainbowFlag]==true end
+                writefile(path,http:JSONEncode({sync=synced,values=values,materials=inactive}))
                 return "Saved "..slot
             end
             if not isfile(path) then return slot.." is empty" end
@@ -4454,7 +4496,22 @@ function espfunctions.show_settings()
             if not values[flags.."transparency"] and type(values[flags.."opacity"])=="number" then
                 values[flags.."transparency"]=100-math.clamp(values[flags.."opacity"],0,100)
             end
+            -- Select first so unordered config callbacks cannot write the saved
+            -- swatch and transparency to the previously selected material.
+            local selected=values[materialKey] or style.material
+            values[materialKey]=nil
+            values[flags.."reflectance"]=values[flags.."reflectance"] or 70
             setSync(false)
+            g.controls.material.set(selected)
+            palette=newPalette()
+            if type(cfg.materials)=="table" then
+                for key,look in pairs(cfg.materials) do
+                    if palette[key] and type(look)=="table" and type(look.color)=="string"
+                        and look.color:match("^%x%x%x%x%x%x$") and type(look.transparency)=="number" then
+                        palette[key]=look
+                    end
+                end
+            end
             ui:load_config(http:JSONEncode(values))
             setSync(cfg.sync==true)
             return "Loaded "..slot
@@ -4492,6 +4549,7 @@ function espfunctions.show_settings()
     window.set_material = ui.config_flags.esp_Players_material
     window.set_chams_color = ui.config_flags.esp_Players_tint
     window.set_chams_transparency = ui.config_flags.esp_Players_transparency
+    window.set_glass_reflectance = ui.config_flags.esp_Players_reflectance
     keyConnection = user_input_service.InputBegan:Connect(function(input, consumed)
         if not consumed and input.KeyCode == Enum.KeyCode.RightShift then
             if user_input_service:IsKeyDown(Enum.KeyCode.LeftControl) or user_input_service:IsKeyDown(Enum.KeyCode.RightControl) then
