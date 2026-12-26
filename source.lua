@@ -3721,7 +3721,7 @@ local contour=(function()
     local pixels=Vector2.new(width,height)
     local encoding=game:GetService("EncodingService")
     local function fetch(file)
-        local url="https://raw.githubusercontent.com/eduardonash/esp-lib.lua/0336b815ef2aeef73e8190d6223fa458ee426ac9/patterns/"..file..".ff"
+        local url="https://raw.githubusercontent.com/eduardonash/esp-lib.lua/759adba7b2f9318d0f2e1ae16278b9a9210c2915/patterns/"..file..".ff"
         local bytes=buffer.fromstring(game:HttpGet(url))
         assert(buffer.readstring(bytes,0,4)=="FF01" and buffer.readu16(bytes,4)==width
             and buffer.readu16(bytes,6)==height and buffer.readu32(bytes,8)==frames,"Invalid pattern header")
@@ -3806,7 +3806,10 @@ local contour=(function()
         end
         if map then
             local strength=style.breathing and style.breathIntensity/100 or 0
-            return 1-(1-alpha)*envelope*clamp(1-strength*.33*(1+cos(2*pi*last/frames)),0,1)
+            -- Keep line cores visible at maximum breathing intensity.
+            -- The interval and transparency controls still fade to zero.
+            local pulse=1-clamp(strength,0,1.5)*.10*(1+cos(2*pi*last/frames))
+            return 1-(1-alpha)*envelope*pulse
         end
     end
     local function release(state)
@@ -3852,7 +3855,7 @@ local contour=(function()
                 tx.Name="ForceFieldPattern"
                 tx.Face=face
                 tx.TextureContent=content
-                tx.Color3=Color3.new(1.55,1.55,1.55)
+                tx.Color3=Color3.new(2,2,2)
                 tx.StudsPerTileU=5*width/u
                 tx.StudsPerTileV=6*height/v
                 -- Texture offsets increase to the right and down. Use the
