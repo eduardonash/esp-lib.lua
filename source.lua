@@ -4562,6 +4562,355 @@ end
 
 
 local previewPanel, iconLayer
+-- This range lives entirely inside a ViewportFrame. Only the range's own
+-- colored blocks participate in shots, scoring, selection or movement.
+local function mountRange(ui,window,tab)
+    local left,right=tab:column(),tab:column()
+    local aim=left:section({name="Aimbot"})
+    local silent=left:section({name="Silent Aim"})
+    local trigger=left:section({name="Trigger Bot"})
+    local expand=right:section({name="Hitbox Expander"})
+    local shared=right:section({name="Shared Settings"})
+    local lists=right:section({name="Whitelist"})
+    local motion=right:section({name="Movement"})
+    local function weight(section,n)
+        local holder=section.holder.Parent
+        while holder and holder.Parent~=left.holder and holder.Parent~=right.holder do holder=holder.Parent end
+        if holder then
+            holder.Size=UDim2.new(1,0,0,0)
+            local flex=Instance.new("UIFlexItem")
+            flex.FlexMode=Enum.UIFlexMode.Custom
+            flex.GrowRatio=n
+            flex.Parent=holder
+        end
+    end
+    weight(aim,23) weight(silent,39) weight(trigger,38)
+    weight(expand,16) weight(shared,41) weight(lists,19) weight(motion,24)
+    local state,controls,binds={},{},{}
+    local function control(section,kind,key,name,value,options)
+        state[key]=value
+        local opt=options or {}
+        opt.name,opt.flag,opt.default=name,"range_"..key,value
+        opt.callback=function(v) state[key]=v end
+        local c=section[kind](section,opt)
+        controls[key]=c
+        return c
+    end
+    local function switch(section,key,name,tip)
+        return control(section,"toggle",key,name,false,{tooltip=tip})
+    end
+    local function slide(section,key,name,value,min,max,suffix)
+        return control(section,"slider",key,name,value,{min=min,max=max,interval=1,suffix=suffix})
+    end
+    local function selectOne(section,key,name,items)
+        return control(section,"dropdown",key,name,items[1],{items=items})
+    end
+    local function shortcut(row,key,default)
+        local b=ui:create("TextButton",{Parent=row.right_holder,Size=UDim2.fromOffset(43,14),
+            FontFace=ui.font,TextSize=12,TextColor3=white,Text=default,BackgroundColor3=black,
+            BorderSizePixel=0,ZIndex=5})
+        local item={key=key,value=default,button=b}
+        table.insert(binds,item)
+        ui:connection(b.Activated,function()
+            local choices={"None","MB2","F","N","G","Q","E","R","T","V","X","Z"}
+            local v=choices[(table.find(choices,item.value) or 0)%#choices+1]
+            for _,other in ipairs(binds) do
+                if v~="None" and other.value==v then other.value="None" other.button.Text="None" end
+            end
+            item.value=v b.Text=v
+        end)
+        ui:tool_tip({name="Click to cycle keys. Hold MB2 over the range, or tap a key to toggle.",path=b})
+    end
+    shortcut(switch(aim,"aim","Enabled","Move the practice reticle toward the nearest eligible block."),"aim","MB2")
+    slide(aim,"smooth","Smoothing",20,0,95,"%")
+    shortcut(switch(silent,"silent","Enabled","Redirect practice shots without moving the reticle."),"silent","None")
+    slide(silent,"chance","Hit Chance",100,0,100,"%")
+    local methods={"Raycast","FindPartOnRay","FindPartOnRayWithIgnoreList","FindPartOnRayWithWhitelist",
+        "Spherecast","Blockcast","ScreenPointToRay","ViewportPointToRay","Mouse Aim"}
+    selectOne(silent,"method","Method",methods)
+    local methodRow=silent.holder:FindFirstChild("dropdown")
+    if methodRow then
+        ui:tool_tip({name="Select a local range test. Sphere and block casts sweep a wider area.",path=methodRow})
+    end
+    switch(trigger,"trigger","Enabled","Fire when the practice reticle passes over a valid target.")
+    slide(trigger,"delay","Shot Delay",180,60,800," ms")
+    switch(expand,"expand","Enabled","Enlarge the selected zones on the range blocks only.")
+    slide(expand,"size","Scale",150,100,220,"%")
+    switch(shared,"random","Random Hitbox")
+    selectOne(shared,"zone","Hitbox",{"Head","Torso"})
+    switch(shared,"team","Team Check","Skip blue targets. Your practice avatar is blue.")
+    switch(shared,"visible","Visible Check","Ignore targets behind the moving cover.")
+    switch(shared,"predict","Prediction","Lead the target to compensate for the range's 120 ms shot delay.")
+    slide(shared,"distance","Max Distance",500,0,2000," px")
+    state.color=white
+    switch(shared,"circle","Show FOV Circle"):colorpicker({flag="range_color",name="FOV Color",color=white,
+        callback=function(c) state.color=c end})
+    slide(shared,"radius","FOV Radius",115,15,420," px")
+    control(lists,"dropdown","teams","Teams",{},{items={"Blue","Red"},multi=true})
+    control(lists,"dropdown","players","Players",{},{items={"Ash","Fox","Ivy","Rio"},multi=true})
+    shortcut(switch(motion,"fly","Fly"),"fly","F")
+    shortcut(switch(motion,"noclip","Noclip"),"noclip","N")
+    switch(motion,"speed","Walkspeed","Double the practice avatar's movement speed.")
+    switch(motion,"power","Jump Power","Increase the height of a practice jump.")
+    switch(motion,"infinite","Infinite Jump")
+    shortcut(switch(motion,"loop","Loop Animation","Loop the practice avatar's spin."),"loop","G")
+    local colors=ui:theme_colors()
+    local panel=ui:create("Frame",{Name="Practice Range",Parent=window.panel,Visible=false,
+        BackgroundColor3=colors.low_contrast,BorderColor3=black,Size=UDim2.fromOffset(368,400),ZIndex=20})
+    ui:apply_theme(panel,"low_contrast","BackgroundColor3")
+    local function textRow(y,text)
+        return ui:create("TextLabel",{Parent=panel,Position=UDim2.fromOffset(6,y),Size=UDim2.fromOffset(356,20),
+            BackgroundTransparency=1,FontFace=ui.font,TextSize=12,TextColor3=white,Text=text,
+            TextXAlignment=Enum.TextXAlignment.Left,ZIndex=24})
+    end
+    local score=textRow(2,"Practice  |  0 hits")
+    textRow(350,"LMB  Fire     MB2  Track     Arrow keys  Move     Up  Jump")
+    textRow(372,"Local targets only   |   Hover the range to use shortcuts")
+    local view=ui:create("ViewportFrame",{Parent=panel,Position=UDim2.fromOffset(4,25),Size=UDim2.fromOffset(360,320),
+        BackgroundColor3=rgb(15,17,26),BorderColor3=black,Ambient=white,LightColor=rgb(40,40,40),
+        Active=true,ClipsDescendants=true,ZIndex=21})
+    local world=Instance.new("WorldModel")
+    world.Parent=view
+    local cam=Instance.new("Camera")
+    cam.FieldOfView=math.deg(2*math.atan(.5))
+    cam.CFrame=CFrame.new(180,-160,320)
+    cam.Parent=view view.CurrentCamera=cam
+    local function block(name,w,h,color)
+        local p=Instance.new("Part")
+        p.Name=name p.Anchored=true p.CanCollide=false p.CastShadow=false
+        p.Size=Vector3.new(w,h,2) p.Color=color p.Material=Enum.Material.SmoothPlastic
+        p.Parent=world
+        return p
+    end
+    local function overlay(parent,x,y,w,h,color)
+        return ui:create("Frame",{Parent=parent,Position=UDim2.fromOffset(x,y),Size=UDim2.fromOffset(w,h),
+            BorderSizePixel=0,BackgroundColor3=color,ZIndex=23})
+    end
+    local function move(p,pt) p.Position=Vector3.new(pt.X,-pt.Y,0) end
+    local blue,red=rgb(63,163,255),rgb(255,85,105)
+    local avatar=block("Pilot",15,21,blue)
+    avatar.CanQuery=false
+    local cover=block("Cover",45,72,rgb(72,79,101))
+    local rail=block("Hurdle",14,38,rgb(121,130,153))
+    move(rail,vec(254,301))
+    local targets,owner={},{}
+    for i,name in ipairs({"Ash","Fox","Ivy","Rio"}) do
+        local team=i==2 and "Blue" or "Red"
+        local color=team=="Blue" and blue or red
+        local d={name=name,team=team,Head=block(name.." Head",13,13,color:Lerp(white,.42)),
+            Torso=block(name.." Torso",19,23,color),base=vec(51+84*(i-1),65+(i%2)*58)}
+        d.tag=ui:create("TextLabel",{Parent=view,Size=UDim2.fromOffset(60,15),Text=name,BackgroundTransparency=1,
+            FontFace=ui.font,TextSize=12,TextColor3=white,ZIndex=23})
+        owner[d.Head],owner[d.Torso]=d,d
+        table.insert(targets,d)
+    end
+    local cursor=overlay(view,0,0,1,1,white)
+    overlay(cursor,-7,0,15,1,white) overlay(cursor,0,-7,1,15,white)
+    local circle=overlay(view,0,0,1,1,white)
+    circle.BackgroundTransparency=1
+    circle.AnchorPoint=vec(.5,.5)
+    local corner=Instance.new("UICorner") corner.CornerRadius=UDim.new(.5,0) corner.Parent=circle
+    local stroke=Instance.new("UIStroke") stroke.Parent=circle
+    local trace=overlay(view,0,0,1,2,white)
+    trace.AnchorPoint=vec(.5,.5) trace.Visible=false
+    local pos,vy=vec(180,309),0
+    local elapsed,nextShot,hits,shots=0,0,0,0
+    local reticle,hover,mb2,fire,jump=vec(180,160),false,false,false,false
+    local randomZone,nextZone="Head",0
+    local pending={}
+    local function excluded(d)
+        return (state.team and d.team=="Blue") or table.find(state.teams,d.team) or table.find(state.players,d.name)
+    end
+    local function position(d,t,i)
+        return d.base+vec(29*math.sin(t*1.45+i),12*math.sin(t*2+i))
+    end
+    local function point(v) return Vector3.new(v.X,-v.Y,0) end
+    local function cast(target,method)
+        local origin=point(pos)
+        local delta=point(target)-origin
+        if delta.Magnitude<.1 then return end
+        local ray=Ray.new(origin,delta)
+        if method==methods[2] then return world:FindPartOnRay(ray) end
+        if method==methods[3] then return world:FindPartOnRayWithIgnoreList(ray,{avatar}) end
+        if method==methods[4] then return world:FindPartOnRayWithWhitelist(ray,{world}) end
+        local result
+        if method==methods[5] then result=world:Spherecast(origin,3,delta)
+        elseif method==methods[6] then result=world:Blockcast(CFrame.new(origin),Vector3.new(6,6,2),delta)
+        elseif method==methods[7] or method==methods[8] then
+            -- A detached camera has its own projection. Scale range pixels
+            -- by its viewport height, independently of the live camera.
+            local size=cam.ViewportSize
+            local uv=size*.5+(target-vec(180,160))*(size.Y/320)
+            local r
+            if method==methods[7] then
+                r=cam:ScreenPointToRay(uv.X,uv.Y)
+            else
+                r=cam:ViewportPointToRay(uv.X,uv.Y)
+            end
+            result=world:Raycast(r.Origin,r.Direction*500)
+        elseif method==methods[9] then
+            for _,d in ipairs(targets) do
+                for _,p in ipairs({d.Head,d.Torso}) do
+                    local diff=point(target)-p.Position
+                    if math.abs(diff.X)<=p.Size.X/2 and math.abs(diff.Y)<=p.Size.Y/2 then return p end
+                end
+            end
+        else result=world:Raycast(origin,delta) end
+        return result and result.Instance
+    end
+    local function reset()
+        hits,shots,vy,pos,nextShot=0,0,0,vec(180,309),0
+        table.clear(pending)
+        score.Text="Practice  |  0 hits"
+        trace.Visible=false
+    end
+    trigger:button_holder({})
+    trigger:button({name="Reset Practice",callback=reset})
+    local function clearInput()
+        hover,mb2,fire,jump=false,false,false,false
+    end
+    local function active()
+        return panel.Visible and window.opened and window.panel.Enabled
+    end
+    ui:connection(view.MouseEnter,function() hover=true end)
+    ui:connection(view.MouseLeave,function() clearInput() table.clear(pending) end)
+    ui:connection(view.InputBegan,function(input)
+        if input.UserInputType==Enum.UserInputType.MouseButton1 then hover=true fire=true
+        elseif input.UserInputType==Enum.UserInputType.MouseButton2 then mb2=true end
+    end)
+    ui:connection(user_input_service.InputEnded,function(input)
+        if input.UserInputType==Enum.UserInputType.MouseButton1 then fire=false end
+        if input.UserInputType==Enum.UserInputType.MouseButton2 then mb2=false end
+    end)
+    ui:connection(user_input_service.InputBegan,function(input)
+        if not hover or not active() or user_input_service:GetFocusedTextBox() then return end
+        if input.KeyCode==Enum.KeyCode.Up then jump=true end
+        for _,b in ipairs(binds) do
+            if b.value~="None" and b.value==input.KeyCode.Name then controls[b.key].set(not state[b.key]) end
+        end
+    end)
+    local function enabled(key)
+        if not state[key] then return false end
+        for _,b in ipairs(binds) do if b.key==key and b.value=="MB2" then return mb2 end end
+        return true
+    end
+    local function down(key)
+        return hover and user_input_service:IsKeyDown(key) and 1 or 0
+    end
+    local function tickRange(dt)
+        if not active() then clearInput() table.clear(pending) return end
+        dt=math.min(dt,.05)
+        elapsed+=dt
+        local speed=state.speed and 185 or 96
+        local x=pos.X+(down(Enum.KeyCode.Right)-down(Enum.KeyCode.Left))*speed*dt
+        if enabled("fly") then
+            vy=(down(Enum.KeyCode.Down)-down(Enum.KeyCode.Up))*speed
+        else
+            if jump and (pos.Y>=308.9 or (pos.Y==271 and vy==0) or state.infinite) then vy=state.power and -380 or -250 end
+            vy+=500*dt
+        end
+        jump=false
+        local y=math.clamp(pos.Y+vy*dt,12,309)
+        if y==309 or y==12 then vy=0 end
+        if not enabled("noclip") and y>271 and math.abs(x-254)<14.5 then
+            if pos.Y<=271 then y=271 vy=0 else x=pos.X<254 and 239.5 or 268.5 end
+        end
+        pos=vec(math.clamp(x,9,351),y)
+        avatar.CFrame=CFrame.new(point(pos))*CFrame.Angles(0,0,enabled("loop") and elapsed*4 or 0)
+        move(cover,vec(180+85*math.sin(elapsed*.6),209))
+        if elapsed>=nextZone then
+            randomZone=math.random(2)==1 and "Head" or "Torso"
+            nextZone=elapsed+.5
+        end
+        local zone=state.random and randomZone or state.zone
+        local scale=state.expand and state.size*.01 or 1
+        for i,d in ipairs(targets) do
+            local pt=position(d,elapsed,i)
+            d.pt=pt
+            move(d.Torso,pt) move(d.Head,pt-vec(0,19))
+            local factor=not excluded(d) and scale or 1
+            if d.scale~=factor or d.zone~=zone then
+                d.scale,d.zone=factor,zone
+                d.Head.Size=Vector3.new(13,13,2)*(zone=="Head" and factor or 1)
+                d.Torso.Size=Vector3.new(19,23,2)*(zone=="Torso" and factor or 1)
+            end
+            d.tag.Position=UDim2.fromOffset(pt.X-30,pt.Y-47)
+            d.tag.TextColor3=excluded(d) and rgb(124,133,159) or white
+        end
+        local mouse=user_input_service:GetMouseLocation()-view.AbsolutePosition
+        if not window.panel.IgnoreGuiInset then mouse-=game:GetService("GuiService"):GetGuiInset() end
+        if not hover then mouse=vec(180,110) end
+        local best,dist=nil,state.radius
+        for i,d in ipairs(targets) do
+            local shift=zone=="Head" and vec(0,19) or Vector2.zero
+            local at=d.pt-shift
+            local gap=(mouse-at).Magnitude
+            if not excluded(d) and gap<=dist and (pos-at).Magnitude<=state.distance
+                and (not state.visible or owner[cast(at,methods[1])]==d) then
+                best=state.predict and position(d,elapsed+.12,i)-shift or at
+                dist=gap
+            end
+        end
+        if enabled("aim") and best then
+            reticle=reticle:Lerp(best,state.smooth==0 and 1 or 1-math.exp(-dt*600/state.smooth))
+        else reticle=mouse end
+        cursor.Position=UDim2.fromOffset(reticle.X,reticle.Y)
+        circle.Visible=state.circle
+        if state.circle then
+            stroke.Color=state.color
+            circle.Position=UDim2.fromOffset(mouse.X,mouse.Y)
+            circle.Size=UDim2.fromOffset(2*state.radius,2*state.radius)
+        end
+        if hover and elapsed>=nextShot then
+            local under=state.trigger and owner[cast(reticle,methods[9])]
+            if fire or (under and not excluded(under) and (pos-reticle).Magnitude<=state.distance) then
+                local target=reticle
+                if enabled("silent") and best and math.random(100)<=state.chance then target=best end
+                table.insert(pending,{due=elapsed+.12,target=target,method=enabled("silent") and state.method or methods[1]})
+                nextShot=elapsed+state.delay*.001
+            end
+        end
+        if pending[1] and pending[1].due<=elapsed then
+            local shot=table.remove(pending,1)
+            local part=cast(shot.target,shot.method)
+            local d=owner[part]
+            local hit=d and not excluded(d) and (pos-shot.target).Magnitude<=state.distance
+            shots+=1
+            if hit then hits+=1 end
+            local delta=shot.target-pos
+            local mid=pos+delta*.5
+            trace.Position=UDim2.fromOffset(mid.X,mid.Y)
+            trace.Size=UDim2.fromOffset(delta.Magnitude,2)
+            trace.Rotation=math.deg(math.atan2(delta.Y,delta.X))
+            trace.BackgroundColor3=hit and rgb(70,245,168) or rgb(255,146,85)
+            trace.Visible=true
+            trace:SetAttribute("Until",elapsed+.08)
+            score.Text=string.format("Practice  |  %d / %d hits  |  %s",hits,shots,hit and part.Name or "Miss")
+        elseif trace.Visible and elapsed>=trace:GetAttribute("Until") then trace.Visible=false end
+    end
+    ui:connection(run_service.RenderStepped,tickRange)
+    local function place()
+        local root=window.root
+        local size=window.panel.AbsoluteSize
+        local base=root.AbsolutePosition-window.panel.AbsolutePosition
+        local x=base.X+root.AbsoluteSize.X+8
+        if x+368>size.X and base.X>=376 then x=base.X-376 end
+        if size.X<root.AbsoluteSize.X+376 and size.Y>=root.AbsoluteSize.Y+400 then
+            x=base.X
+            base=vec(base.X,base.Y<400 and base.Y+root.AbsoluteSize.Y or base.Y-400)
+        end
+        panel.Position=UDim2.fromOffset(math.clamp(x,0,math.max(0,size.X-368)),math.clamp(base.Y,0,math.max(0,size.Y-400)))
+    end
+    ui:connection(window.root:GetPropertyChangedSignal("AbsolutePosition"),place)
+    ui:connection(window.panel:GetPropertyChangedSignal("AbsoluteSize"),place)
+    window.practice=controls
+    return function(show)
+        clearInput()
+        panel.Visible=show
+        if show then place() else table.clear(pending) end
+    end
+end
+
 local screenTools
 local function mountScreenTools(visuals,misc,watermark)
     local left,right=visuals:column(),visuals:column()
@@ -4812,12 +5161,15 @@ function espfunctions.show_settings()
         table.insert(syncButtons,button)
     end
 
+    local showRange
     local function page(name)
         return window:tab({name=name,onOpen=function()
+            if showRange then showRange(name=="Practice") end
             if previewPanel then previewPanel.setPage(name=="Players") end
         end})
     end
     local firstTab=page("Players")
+    local practice=page("Practice")
     local visuals=page("Visuals")
     local misc=page("Misc")
     local client=page("Settings")
@@ -5046,6 +5398,8 @@ function espfunctions.show_settings()
     if previewPanel then
         appearance:toggle({name="R6 Preview",flag="overlay_preview",default=true,enabled=true,callback=previewPanel.show})
     end
+    showRange=mountRange(ui,window,practice)
+    window.open_practice=practice.open_tab
     screenTools=mountScreenTools(visuals,misc,watermark)
     window.open_visuals=visuals.open_tab
     window.open_misc=misc.open_tab
