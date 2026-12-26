@@ -3517,7 +3517,7 @@ local style = {
     enabled = true, thickness=1, scale=100, alpha=100, armor=false, skeleton=false, visibleOnly=false, team = false, range = 0, font = "Pixel", stroke = true,
     gap = 4, leading = 2, barGap = 3, width = 2, dynamic = true,
     weapon = false, state = options.showSettings == true, display = false, units = "Meters",
-    material="ForceField", breathing=true, breathIntensity=100, breathSpeed=100, veins=true,
+    material="ForceField", breathing=true, breathIntensity=100, breathSpeed=100, effect="None",
     transparency=0, reflectance=70, accessories=true, boneColor=white, boneWidth=2, boneOutline=true,
     highlight = options.showSettings == true, shade = 0,
     accent = rgb(148,191,255), tint = rgb(230,203,255), weaponColor = white,
@@ -3688,7 +3688,6 @@ end
 
 local contour=(function()
     local V=Vector3.new
-    local x,y,z=Vector3.xAxis,Vector3.yAxis,Vector3.zAxis
     local pi,abs,sin,cos,floor,exp,clamp=math.pi,math.abs,math.sin,math.cos,math.floor,math.exp,math.clamp
     local assets=game:GetService("AssetService")
     local image,content,closed
@@ -3714,34 +3713,6 @@ local contour=(function()
     local function field(a,b,c)
         return (8*noise(a,b,c)+4*noise(a*2,b*2,c*2)+2*noise(a*4,b*4,c*4)+noise(a*8,b*8,c*8))/15
     end
-    local bases={{z,x,y},{-z,-x,y},{x,-z,y},{-x,z,y},{y,x,-z},{-y,x,z}}
-
-    -- A single static lookup image maps the continuous contour phase and the
-    -- pearl shading to RGB. The phase must not wrap inside a triangle.
-    local function palette()
-        local size=Vector2.new(1024,96)
-        image=assert(assets:CreateEditableImage({Size=size}))
-        local buf=buffer.create(1024*96*4)
-        for i=0,1023 do
-            local k=sin(((i+.5)/1024*66-20)*.5)/.2
-            local line=.95*exp(-k*k)
-            for j=0,95 do
-                local t=(j+.5)/96*1.65
-                local a=math.min(1,t)
-                local gl=math.max(0,(t-1)/.65)
-                local base=(1-line)*(1-gl)
-                local w=255*(1-line)*gl
-                local r=(109+94*a)*base+w+250*line
-                local g=(55+99*a)*base+w+244*line
-                local b=(236+19*a)*base+w+255*line
-                buffer.writeu32(buf,(j*1024+i)*4,0xff000000+floor(r+.5)+256*floor(g+.5)+65536*floor(b+.5))
-            end
-        end
-        image:WritePixelsBuffer(Vector2.zero,size,buf)
-        return Content.fromObject(image)
-    end
-    -- Map unrounded edges into one continuous standing pose. Cap rings
-    -- on both sides of elbows, knees and wrists share the same samples.
     local bind={}
     local function region(name,x0,x1,y0,y1,depth)
         bind[name]={V((x0+x1)/2,(y0+y1)/2,0),V(x1-x0,y1-y0,depth)*.5}
@@ -3762,348 +3733,189 @@ local contour=(function()
         region(side.."LowerLeg",leg-.5,leg+.5,-2.75,-2,1)
         region(side.."Foot",leg-.5,leg+.5,-3,-2.75,1)
     end
-    -- Lazily fill one 4.2 s cycle. Zero indicates a missing sample.
-    local samples={}
-    local frames=101
-    local function sampleAt(region,q)
-        if not region then return end
-        local point=region[1]+region[2]*q
-        local key=(point*600+Vector3.one*.5):Floor()
-        local entry=samples[key]
-        if not entry then
-            entry={point*.774,buffer.create(frames*4)}
-            samples[key]=entry
+    local names={"None","Contour","Open Contour","Rising Lines","Double Layer","Radial Flow","Light Sweep"}
+    local size,frames=128,101
+    local extent=8
+    local pixels=Vector2.new(size,size)
+    local cache,cycle,previous={},0,0
+    local variant,failed
+    -- All six patterns use periodic lines. Cache their profiles so a new
+    -- frame needs no per-pixel trigonometry or exponential calculations.
+    local profiles={}
+    local function profile(k)
+        if profiles[k] then return profiles[k] end
+        local lut=table.create(2048)
+        for i=0,2047 do
+            local a=sin(i*pi/2048)/k
+            lut[i+1]=exp(-a*a)
         end
-        return entry
+        profiles[k]=lut
+        return lut
     end
-    local function build(o)
-        init()
-        content=content or palette()
-        local mesh=assert(assets:CreateEditableMesh())
-        o.mesh=mesh
-        local h=o.size/2
-        local r=math.min(o.head and .39 or .105,math.min(h.X,h.Y,h.Z)*.8)
-        local core=h-Vector3.one*r
-        local verts,byKey={},{}
-        -- A torso edge spans two leg edges. Match the sample spacing
-        -- exactly instead of interpolating across the hip midpoint.
-        local n=Vector3.one*o.steps
-        if o.name=="Torso" or o.name=="UpperTorso" or o.name=="LowerTorso" then
-            n=V(2*o.steps,o.steps,o.steps)
-        end
-        local function vertex(q)
-            local key=q.X*10000+q.Y*100+q.Z
-            if byKey[key] then return byKey[key] end
-            local v=q*h/n
-            local c=v:Max(-core):Min(core)
-            local normal=(v-c).Unit
-            local pos=c+normal*r
-            local threshold=(abs(q.X)==n.X and 1 or 0)+(abs(q.Y)==n.Y and 1 or 0)+(abs(q.Z)==n.Z and 1 or 0)
-            local a={mesh:AddVertex(pos),mesh:AddUV(Vector2.new(.5,.5)),mesh:AddNormal(normal),pos,normal,threshold==1 and -.18 or -.78}
-            a[7]=sampleAt(bind[o.name],q/n)
-            byKey[key]=a
-            table.insert(verts,a)
-            return a
-        end
-        local function tri(a,b,c)
-            local id=mesh:AddTriangle(a[1],b[1],c[1])
-            mesh:SetFaceUVs(id,{a[2],b[2],c[2]})
-            mesh:SetFaceNormals(id,{a[3],b[3],c[3]})
-        end
-        for _,basis in bases do
-            local prev
-            local width,rows=abs(basis[2]:Dot(n)),abs(basis[3]:Dot(n))
-            for j=0,rows do
-                local line={}
-                for i=0,width do
-                    line[i]=vertex(basis[1]*n+basis[2]*(2*i-width)+basis[3]*(2*j-rows))
-                    if i*j>0 then
-                        tri(prev[i-1],prev[i],line[i])
-                        tri(prev[i-1],line[i],line[i-1])
+    local unit=1024/pi
+    -- Project the torso-centred field onto the native surface. Interpolate
+    -- phase before taking thin isolines, so the grid doesn't blur them.
+    local function draw(id,ph)
+        local buf=buffer.create(size*size*4)
+        local ox,oy=.35*sin(ph),.35*cos(ph)
+        local density=id==3 and .6 or id==5 and .8 or id==6 and 1.1 or .9
+        local k=id==3 and .13 or id==2 and .2 or id==5 and .13 or .18
+        local lut,band=profile(k),profile(.3)
+        local a,b,c,d={},{},{},{}
+        for j=0,32 do
+            if j>0 and j%8==0 and j<32 then coroutine.yield() end
+            local y=(4-j*.25)*.86+1.2
+            for i=0,32 do
+                local x=(i*.25-4)*.86
+                if id==4 then
+                    b[i]=field(x*1.5+ox*.5,y*.45+oy*.5,0)*40+3*y-3*ph
+                elseif id==5 then
+                    b[i]=field(x*.8+ox,y*.8+oy,0)*30-2*ph
+                    d[i]=field(x*.8+5-ox,y*.8+5-oy,5)*30+2*ph
+                elseif id==6 then
+                    b[i]=4*math.sqrt(x*x+(y-1.2)^2)+field(x*density+ox,y*density+oy,0)*22-3*ph
+                elseif id==7 then
+                    b[i]=field(x*.9+ox*.4,y*.9+oy*.4,0)*44
+                else
+                    b[i]=field(x*density+ox,y*density+oy,0)*(id==2 and 44 or 24)-(id==2 and 3 or 2)*ph
+                end
+            end
+            if j>0 then
+                for r=0,3 do
+                    local t=(r+.5)*.25
+                    local row=(j-1)*4+r
+                    local sweep=id==7 and .25+band[1+floor((1.6*((4-(row+.5)/16)*.86+1.2)-2*ph)*unit+.5)%2048] or 1
+                    for i=0,31 do
+                        local u=a[i]*(1-t)+b[i]*t
+                        local du=(a[i+1]*(1-t)+b[i+1]*t-u)*.25
+                        local v,dv=0,0
+                        if id==5 then
+                            v=c[i]*(1-t)+d[i]*t
+                            dv=(c[i+1]*(1-t)+d[i+1]*t-v)*.25
+                        end
+                        u,du=(u+du*.5)*unit+.5,du*unit
+                        v,dv=(v+dv*.5)*unit+.5,dv*unit
+                        for h=0,3 do
+                            local value=lut[1+floor(u+du*h)%2048]*sweep
+                            if id==5 then value+=.45*lut[1+floor(v+dv*h)%2048] end
+                            buffer.writeu32(buf,4*(row*size+i*4+h),0xfff4fa+floor(242*math.min(1,value)+.5)*16777216)
+                        end
                     end
                 end
-                prev=line
             end
+            a,b,c,d=b,a,d,c
         end
-        local p=assets:CreateMeshPartAsync(Content.fromObject(mesh))
-        if o.cancel then p:Destroy() return end
-        o.p=p
-        p.Name="Contour"
-        p.CastShadow=false
-        p.Anchored,p.CanCollide,p.CanTouch,p.CanQuery=true,false,false,false
-        p.Color=Color3.new(1,1,1)
-        p.Material=Enum.Material.Neon
-        p.TextureContent=content
-        o.verts=verts
+        return buf
     end
-    local light=V(-.42,.8,.82).Unit
-    local function paint(group,frame)
-        local ph=frame*(2*pi/frames)
-        local index=frame*4
-        local root=group.root
-        local breath=.5-.5*cos(ph)
-        local offset=V(.35*sin(ph),1.08+.35*cos(ph),0)
-        local view=root:VectorToObjectSpace((group.eye-root.Position).Unit)
-        local half=(view+light).Unit
-        for o in pairs(group.parts) do
-            if not o.verts then continue end
-            local cf=root:ToObjectSpace(o.p.CFrame)
-            local localLight=cf:VectorToObjectSpace(light)
-            local localEye=cf:VectorToObjectSpace(view)
-            local localHalf=cf:VectorToObjectSpace(half)
-            local mesh=o.mesh
-            for _,v in o.verts do
-                if v[5]:Dot(localEye)<v[6] then continue end
-                local sample=v[7]
-                local u=sample and buffer.readf32(sample[2],index) or 0
-                if u==0 then
-                    local pos=(sample and sample[1] or (cf*v[4])*.774)+offset
-                    u=(field(pos.X,pos.Y,pos.Z)*44-3*ph+20)/66
-                    if sample then buffer.writef32(sample[2],index,u) end
-                end
-                local norm=v[5]
-                local t=.25+.55*breath+.25*math.max(0,norm:Dot(localLight))
-                local gl=(1-abs(norm:Dot(localEye)))^2*(.2+.4*breath)+.57*math.max(0,norm:Dot(localHalf))^38
-                mesh:SetUV(v[2],Vector2.new(u,math.min(.995,(t+gl*.8)/1.65)))
-            end
-            o.ready=true
+    -- Generate at most eight rows of the noise grid per render pass.
+    -- Keep displaying the last complete frame until the new one is ready.
+    local last,job,target,renderPass,worked
+    local function step() renderPass=(renderPass or 0)+1 end
+    local function update(style)
+        if failed or closed then return end
+        local now=os.clock()
+        if worked==renderPass and variant==style.effect then return last and content end
+        worked=renderPass
+        if not content then
+            init()
+            image=assert(assets:CreateEditableImage({Size=pixels}))
+            content=Content.fromObject(image)
         end
-    end
-
-    -- Build one part at a time. A released part may still be awaiting Roblox.
-    local pending,groups={},{}
-    local busy,failed=false,false
-    local function discard(o)
-        if o.p then o.p:Destroy() end
-        if o.mesh then o.mesh:Destroy() end
-        o.p,o.mesh,o.verts,o.ready=nil,nil,nil,nil
-    end
-    local function drain()
-        while #pending>0 and not closed and not failed do
-            local o=table.remove(pending,1)
-            if o.cancel then continue end
-            o.building=true
-            local ok,err=pcall(build,o)
-            o.building=false
-            if o.cancel or not ok then discard(o) end
-            if not ok and not closed then
-                failed=true
-                warn("Contour unavailable, using SmoothPlastic",err)
-            end
-            task.wait()
+        if variant~=style.effect then
+            table.clear(cache)
+            variant,cycle,last,previous=style.effect,0,nil,now
+            job=nil
+            image:WritePixelsBuffer(Vector2.zero,pixels,buffer.create(size*size*4))
         end
-        table.clear(pending)
-        busy=false
+        cycle=(cycle+(now-previous)*style.breathSpeed/420)%1
+        previous=now
+        local frame=floor(cycle*frames)
+        if not job and last~=frame and not cache[frame] then
+            job,target=coroutine.create(draw),frame
+        end
+        if job then
+            local ok,buf=coroutine.resume(job,table.find(names,variant),target*2*pi/frames)
+            if not ok then error(buf) end
+            if not buf then return last and content end
+            cache[target]=buf
+            job,frame=nil,target
+        end
+        if last~=frame then
+            image:WritePixelsBuffer(Vector2.zero,pixels,cache[frame])
+            last=frame
+        end
+        return content
+    end
+    local function prepare(style,alpha)
+        if not style.enabled or not style.highlight or style.material~="ForceField" or not style.effect or style.effect=="None" or alpha>=1 or failed then return end
+        local ok,map=pcall(update,style)
+        if not ok then
+            failed=true
+            warn("ForceField pattern unavailable",map)
+            return
+        end
+        if map then
+            local strength=style.breathing and style.breathIntensity/100 or 0
+            return 1-(1-alpha)*clamp(1-strength*.33*(1+cos(2*pi*last/frames)),0,1)
+        end
     end
     local function release(state)
-        local o=state.contour
-        if not o then return end
-        state.contour=nil
-        o.cancel=true
-        o.group.parts[o]=nil
-        if not next(o.group.parts) then groups[o.group]=nil end
-        if not o.building then discard(o) end
+        if not state.pattern then return end
+        for _,tex in ipairs(state.pattern) do tex:Destroy() end
+        state.pattern,state.fade=nil,nil
     end
-    local function show(state,owner,parent,root,eye,cf,size,head,height,tint,alpha,name)
-        local o=state.contour
-        if not root or failed or closed or (o and o.size~=size) then
+    local function apply(state,p,fade)
+        if not fade then release(state) return end
+        if not state.pattern or state.dim~=p.Size then
             release(state)
-            if not root or failed or closed then return false end
-            o=nil
-        end
-        local g=owner.contourGroup
-        if not g then
-            g={parts={},due=0}
-            owner.contourGroup=g
-        end
-        g.root,g.eye=root,eye
-        g.interval=1/(height>=120 and 24 or height>=55 and 15 or 8)
-        if not o then
-            if not next(g.parts) then g.steps=height>=120 and 5 or height>=55 and 4 or 3 end
-            local steps=g.steps
-            if bind[name] and not head and name~="Torso" and not name:find(" ") then
-                steps=steps-1
+            state.dim=p.Size
+            state.pattern={}
+            local region=bind[p.Name]
+            local center=region and region[1] or Vector3.zero
+            local span=region and region[2]*2 or p.Size
+            for _,face in ipairs(Enum.NormalId:GetEnumItems()) do
+                local dir=Vector3.FromNormalId(face)
+                local side,cap=dir.X~=0,dir.Y~=0
+                local width=side and p.Size.Z or p.Size.X
+                local height=cap and p.Size.Z or p.Size.Y
+                local u=side and span.Z or span.X
+                local v=cap and span.Z or span.Y
+                local tx=Instance.new("Texture")
+                tx.Name="ForceFieldPattern"
+                tx.Face=face
+                tx.TextureContent=content
+                tx.Color3=Color3.new(1.55,1.55,1.55)
+                tx.StudsPerTileU=extent*width/u
+                tx.StudsPerTileV=extent*height/v
+                tx.OffsetStudsU=-(4+(side and 0 or center.X)-u/2)*width/u
+                tx.OffsetStudsV=-(4-(cap and 0 or center.Y)-v/2)*height/v
+                tx.Transparency=fade
+                tx.Parent=p
+                table.insert(state.pattern,tx)
             end
-            o={group=g,size=size,head=head,steps=steps,name=name}
-            state.contour=o
-            groups[g]=true
-            g.parts[o]=true
-            table.insert(pending,o)
-            if not busy then busy=true task.defer(drain) end
+            state.fade=fade
+        elseif abs(state.fade-fade)>.015 then
+            for _,tex in ipairs(state.pattern) do tex.Transparency=fade end
+            state.fade=fade
         end
-        if not o.verts then return false end
-        local p=o.p
-        p.CFrame=cf
-        if not o.ready then return false end
-        if o.tint~=tint then p.Color=tint o.tint=tint end
-        if o.alpha~=alpha then p.Transparency=alpha o.alpha=alpha end
-        if p.Parent~=parent then p.Parent=parent end
-        return true
-    end
-    -- Update transforms every frame. Schedule complete poses by deadline so
-    -- adjacent limbs always sample the same animation time.
-    local function step()
-        if closed or failed or not next(groups) then return end
-        local now=os.clock()
-        repeat
-            local first
-            for g in pairs(groups) do
-                if g.due<=now and (not first or g.due<first.due) then first=g end
-            end
-            if not first then break end
-            first.due=now+first.interval
-            paint(first,floor(now%4.2*(frames/4.2))%frames)
-        until os.clock()-now>.002
     end
     local function destroy()
         closed=true
-        table.clear(pending)
+        table.clear(cache)
         if image then image:Destroy() end
-        table.clear(samples)
         grid,content,image=nil,nil,nil
     end
-    return {show=show,release=release,step=step,destroy=destroy}
+    return {step=step,names=names,prepare=prepare,apply=apply,release=release,destroy=destroy}
 end)()
 
 local materialNames = {"ForceField","Glass","Neon","SmoothPlastic"}
 local materials = {}
 for _,name in ipairs(materialNames) do materials[name] = Enum.Material[name] end
-table.insert(materialNames,"Contour")
-materials.Contour=Enum.Material.SmoothPlastic
-
--- Shared clock and one cached, transparent vein map for both renderers.
-local breath = {seconds=5, dim=.28, lift=.34, fade=.28, interval=9, duration=3, speed=.42}
-local lastStep,phase=-1,0
-local clocks={}
-local function breathingTint(style,color,transparency,strength)
-    -- Integrate elapsed time so changing speed never jumps to a new phase.
-    local clock=clocks[style]
-    if not clock then
-        clock={step=lastStep,cycle=0,wave=0}
-        clocks[style]=clock
-    end
-    if clock.step~=lastStep then
-        clock.cycle=(clock.cycle+(lastStep-clock.step)*style.breathSpeed/(3000*breath.seconds))%1
-        clock.step=lastStep
-        clock.wave=.5-.5*math.cos(2*math.pi*clock.cycle)
-    end
-    local wave=clock.wave
-    local tint=color:Lerp(Color3.new(),breath.dim*(1-wave)*strength)
-    tint=tint:Lerp(Color3.new(1,1,1),breath.lift*wave*strength)
-    local fade=transparency+(1-transparency)*breath.fade*(1-wave)*strength
-    return tint,fade,(.17+.36*wave)*strength
-end
-
-local veinImage,veinMap
-local function makeVeins()
-    local n=256
-    local pixels=buffer.create(n*n*4)
-    local function bell(x) return math.exp(-x*x) end
-    for x=0,n-1 do
-        local a=2*math.pi*x/n
-        local arc=.24+.095*math.sin(a)+.024*math.sin(3*a+.6)+.006*math.sin(9*a)
-        local fork=arc+.13*math.sin(a-.7)
-        for y=0,n-1 do
-            local v=y/n
-            local b=2*math.pi*v
-            local drift=math.sin(a+.35*math.sin(b)+.12*math.sin(3*b)+.052*math.sin(8*b))
-            local alpha=bell((v-arc)/.0048)+.75*bell((v-fork)/.0038)*bell((x/n-.24)/.11)
-                +bell(drift/.026)*(.5+.5*math.cos(b-2))+.36*bell((v-.72)/.003)
-            buffer.writeu32(pixels,(y*n+x)*4,0xffffff+math.round(255*math.min(alpha,1))*0x1000000)
-        end
-    end
-    veinImage=assert(game:GetService("AssetService"):CreateEditableImage({Size=vec(n,n)}))
-    veinImage:WritePixelsBuffer(Vector2.zero,vec(n,n),pixels)
-    return Content.fromObject(veinImage)
-end
-
--- ForceField remains translucent at zero transparency. Tint only the inside,
--- and let the breathing toggle return to the unmodified native surface.
-local function breatheFill(state,part,strength,opacity)
-    local inner=state.inner
-    if strength<=0 or part.Name=="Handle" then
-        if inner then inner:Destroy(); state.inner=nil; state.innerSize=nil end
-        return
-    end
-    if not inner then
-        inner=part:Clone()
-        for _,child in ipairs(inner:GetChildren()) do
-            if not child:IsA("SpecialMesh") then child:Destroy() end
-        end
-        inner.Name="BreathTint"
-        inner.Material=Enum.Material.SmoothPlastic
-        inner.CanCollide,inner.CanQuery,inner.CanTouch,inner.CastShadow=false,false,false,false
-        inner.Anchored=true
-        inner.Parent=part
-        state.inner=inner
-        state.innerAlpha=nil
-    end
-    if state.innerSize~=part.Size then
-        inner.Size=part.Size*.98
-        state.innerSize=part.Size
-    end
-    inner.CFrame=part.CFrame
-    local alpha=1-opacity*strength
-    if state.innerAlpha~=alpha or state.innerColor~=part.Color then
-        inner.Transparency,inner.Color=alpha,part.Color
-        state.innerAlpha,state.innerColor=alpha,part.Color
-    end
-end
-
-local function animateVeins(state,part,enabled,opacity)
-    if not enabled or phase>=breath.duration then
-        if state.active then
-            for _,tex in ipairs(state.lines) do tex.Transparency=1 end
-            state.active=false
-        end
-        return
-    end
-    if veinMap==false or part.Name=="Handle" or part.Name=="Head" then return end
-    if not veinMap then
-        local ok,map=pcall(makeVeins)
-        veinMap=ok and map or false
-        if not ok then warn("ForceField veins unavailable",map); return end
-    end
-    if not state.lines then
-        state.lines={}
-        local side=part.Name:find("Left") and -1 or part.Name:find("Right") and 1 or 0
-        for _,face in ipairs({Enum.NormalId.Front,Enum.NormalId.Back,Enum.NormalId.Left,Enum.NormalId.Right}) do
-            local tex=Instance.new("Texture")
-            tex.Name="ForceFieldVeins"
-            tex.Face=face
-            tex.TextureContent=veinMap
-            tex.StudsPerTileU,tex.StudsPerTileV=3.5,3.5
-            tex.OffsetStudsU=side*1.4-part.Size.X*.5
-            tex.Transparency=1
-            tex.Parent=part
-            table.insert(state.lines,tex)
-        end
-    end
-    if state.active and state.step==lastStep and state.opacity==opacity then return end
-    state.active,state.step,state.opacity=true,lastStep,opacity
-    local f=math.clamp(math.min(phase,breath.duration-phase)/.8,0,1)
-    local fade=1-.84*opacity*f*f*(3-2*f)
-    local offset=part.Size.Y*.5-1.1+phase*breath.speed
-    for _,tex in ipairs(state.lines) do
-        tex.OffsetStudsV=offset
-        tex.Transparency=fade
-    end
-end
-
 local function chamsAppearance(style)
     local material = materials[style.material] or Enum.Material.SmoothPlastic
     local transparency = 1 - math.clamp(style.alpha/100,0,1) * (1-math.clamp(style.transparency/100,0,1))
     local reflectance = material == Enum.Material.Glass and math.clamp(style.reflectance/100,0,1) or 0
-    local tint=style.tint
-    local fillStrength=0
-    if material==Enum.Material.ForceField then
-        lastStep=math.floor(os.clock()*30)
-        phase=(lastStep/30)%breath.interval
-        if style.breathing and style.breathIntensity>0 then
-            tint,transparency,fillStrength=breathingTint(style,tint,transparency,math.clamp(style.breathIntensity/100,0,1.5))
-        end
-    end
-    return material,transparency,reflectance,tint,fillStrength
+    return material,transparency,reflectance,style.tint,contour.prepare(style,transparency)
 end
 
 local function setSurface(part,material,color,transparency,reflectance)
@@ -4140,7 +3952,7 @@ end
 
 local function chams(instance,data,style,height)
     local cache=bodycache[instance]
-    local material,transparency,reflectance,color,fillStrength=chamsAppearance(style)
+    local material,transparency,reflectance,color,fade=chamsAppearance(style)
     if not cache or transparency>=1 then return end
     if data.shell and not data.shell.Parent then clearChams(data) end
     if not data.shell then
@@ -4150,8 +3962,6 @@ local function chams(instance,data,style,height)
     end
     if data.shell.Parent~=camera then data.shell.Parent=camera end
     data.lit=true
-    local torso=style.material=="Contour" and (cache.byName.UpperTorso or cache.byName.Torso or cache.byName.HumanoidRootPart)
-    if torso then color=Color3.new(.52*color.R,.42*color.G,.84*color.B) end
     for _,part in ipairs(cache.surfaces) do
         if not part.Parent or part.Name=="HumanoidRootPart" or part.Transparency>=1 then continue end
         if not style.accessories and part.Parent:IsA("Accessory") then continue end
@@ -4170,24 +3980,12 @@ local function chams(instance,data,style,height)
             mesh.size=part.Size
             fill.Size=mesh.classicHead and Vector3.one*mesh.size.Y*1.23 or mesh.size
         end
-        if not mesh.contour or not mesh.contour.ready or not torso then fill.CFrame=part.CFrame end
+        fill.CFrame=part.CFrame
         if mesh.material~=material or mesh.color~=color or mesh.transparency~=transparency or mesh.reflectance~=reflectance then
             setSurface(fill,material,color,transparency,reflectance)
             mesh.material,mesh.color,mesh.transparency,mesh.reflectance=material,color,transparency,reflectance
         end
-        breatheFill(mesh,fill,fillStrength,1-transparency)
-        animateVeins(mesh,fill,material==Enum.Material.ForceField and style.veins and height>=45,1-transparency)
-        if torso and part.Parent==instance then
-            local head=part.Name=="Head"
-            local size=head and part.Size.X>1.6*part.Size.Y and Vector3.one*part.Size.Y*1.23 or fill.Size
-            local ready=contour.show(mesh,data,data.shell,torso.CFrame,camera.CFrame.Position,part.CFrame,size,head,height,style.tint,transparency,part.Name)
-            local alpha=ready and 1 or transparency
-            if fill.Transparency~=alpha then fill.Transparency=alpha end
-            if not ready then fill.CFrame=part.CFrame end
-        elseif mesh.contour then
-            contour.release(mesh)
-            fill.Transparency=transparency
-        end
+        contour.apply(mesh,fill,part.Parent==instance and fade)
         conceal(mesh,part)
         if mesh.scan~=cache.nextScan then
             mesh.scan=cache.nextScan
@@ -4416,6 +4214,7 @@ function espfunctions.remove(instance)
 end
 
 function espfunctions.update(currentCamera)
+    contour.step()
     camera = currentCamera or workspace.CurrentCamera
     for instance, data in pairs(espinstances) do
         if not instance.Parent then
@@ -4429,7 +4228,6 @@ function espfunctions.update(currentCamera)
             if not data.lit then clearChams(data) end
         end
     end
-    contour.step()
 end
 -- Atlanta's rotating character preview, using the live overlay renderer.
 -- The scene is local to the menu. No preview parts enter Workspace.
@@ -4561,8 +4359,8 @@ local function mountPreview()
         end
     end
     local previewParts=mask:GetChildren()
-    local veinStates={}
-    for _,p in ipairs(previewParts) do veinStates[p]={} end
+    local patternStates={}
+    for _,p in ipairs(previewParts) do patternStates[p]={} end
     mask.Parent=tint
     local face=Instance.new("Decal")
     face.Texture,face.Parent="rbxasset://textures/face.png",head
@@ -4610,7 +4408,7 @@ local function mountPreview()
         local cf = CFrame.Angles(0,angle,0)*CFrame.new(0,0,radius)
         cam.CFrame = cf
         data.eye=cf.Position
-        local material,transparency,reflectance,color,fillStrength=chamsAppearance(style)
+        local material,transparency,reflectance,color,fade=chamsAppearance(style)
         local lit = style.enabled and style.highlight and transparency<1
         body.Visible,tint.Visible = not lit,lit
         if not style.enabled then
@@ -4621,19 +4419,8 @@ local function mountPreview()
             preview.material,preview.color,preview.transparency,preview.reflectance=material,color,transparency,reflectance
             for _,p in ipairs(previewParts) do setSurface(p,material,color,transparency,reflectance) end
         end
-        for p,state in pairs(veinStates) do
-            if lit and style.material=="Contour" then
-                local head=p.Name=="Head"
-                local size=head and Vector3.one*1.23 or p.Size
-                local ready=contour.show(state,preview,mask,mask.Torso.CFrame,data.eye,p.CFrame,size,head,150,color,transparency,p.Name)
-                p.Transparency=ready and 1 or transparency
-                p.Color=Color3.new(.52*color.R,.42*color.G,.84*color.B)
-                preview.material=nil
-            elseif state.contour then
-                contour.release(state)
-            end
-            breatheFill(state,p,lit and fillStrength or 0,1-transparency)
-            animateVeins(state,p,lit and material==Enum.Material.ForceField and style.veins,1-transparency)
+        for p,state in pairs(patternStates) do
+            contour.apply(state,p,lit and fade)
         end
         local inset = game:GetService("GuiService"):GetGuiInset()
         local start = scene.AbsolutePosition + inset
@@ -4688,7 +4475,7 @@ local function mountPreview()
         data.frame+=1
         if visible then update(elapsedFrame) end
         if not visible or not style.enabled then
-            for _,state in pairs(veinStates) do contour.release(state) end
+            for _,state in pairs(patternStates) do contour.release(state) end
         end
         elapsedFrame,wasVisible=0,visible
         sweep(data)
@@ -4698,7 +4485,7 @@ local function mountPreview()
         panel.Visible=value
     end
     function preview.dispose()
-        for _,state in pairs(veinStates) do contour.release(state) end
+        for _,state in pairs(patternStates) do contour.release(state) end
         panel:Destroy()
         for _,entry in pairs(data.objects) do entry.object:Remove() end
     end
@@ -4875,7 +4662,6 @@ function espfunctions.show_settings()
                 ForceField={color="E6CBFF",transparency=0},
                 Glass={color="C9E7FF",transparency=36},
                 Neon={color="FF285A",transparency=0},
-                Contour={color="FFFFFF",transparency=0},
                 SmoothPlastic={color="37DEAE",transparency=0},
             }
         end
@@ -4883,13 +4669,16 @@ function espfunctions.show_settings()
         local rainbowFlag=flags.."tint_RAINBOW_FLAG"
         local function showMaterialControls(value)
             g.controls.reflectance.set_element_visible(value=="Glass")
-            for _,id in ipairs({"breathing","breathIntensity","breathSpeed","veins"}) do
-                g.controls[id].set_element_visible(value=="ForceField")
+            local enabled=value=="ForceField"
+            g.controls.effect.set_element_visible(enabled)
+            local active=enabled and style.effect~="None"
+            for _,id in ipairs({"breathing","breathIntensity","breathSpeed"}) do
+                g.controls[id].set_element_visible(active)
             end
         end
         local function selectMaterial(value)
             if not materials[value] then return end
-            if g.controls.veins then showMaterialControls(value) end
+            if g.controls.breathSpeed then showMaterialControls(value) end
             if value==style.material then return end
             local current=palette[style.material] or palette.SmoothPlastic
             current.color=(g.saved.tint or style.tint):ToHex()
@@ -4912,10 +4701,14 @@ function espfunctions.show_settings()
             default=style.material,callback=selectMaterial})
         slide("transparency","Chams Transparency (%)",0,100)
         slide("reflectance","Glass Reflectance (%)",0,100)
-        toggle("breathing","ForceField Breathing")
+        g.controls.effect=section:dropdown({name="ForceField Effect",flag=flags.."effect",items=contour.names,
+            default=style.effect,callback=function(value)
+                style.effect=value
+                if g.controls.breathSpeed then showMaterialControls(style.material) end
+            end})
+        toggle("breathing","Effect Breathing")
         slide("breathIntensity","Breathing Intensity (%)",0,150)
-        slide("breathSpeed","Breathing Speed (%)",25,300)
-        toggle("veins","White Veins")
+        slide("breathSpeed","Effect Speed (%)",25,300)
         showMaterialControls(style.material)
         toggle("accessories","Include Accessories")
         swatch(toggle("skeleton","Skeleton"),"boneColor","Skeleton Color")
@@ -4956,6 +4749,12 @@ function espfunctions.show_settings()
             end
             -- Older slots used opacity and could reference a removed finish.
             local materialKey=flags.."material"
+            if values[materialKey]=="Contour" then
+                values[materialKey]="ForceField"
+                values[flags.."effect"]="Contour"
+            end
+            values[flags.."veins"]=nil
+            if not table.find(contour.names,values[flags.."effect"] or "") then values[flags.."effect"]="None" end
             if values[materialKey] and not materials[values[materialKey]] then
                 values[materialKey]="SmoothPlastic"
             end
@@ -4969,7 +4768,6 @@ function espfunctions.show_settings()
             values[flags.."reflectance"]=values[flags.."reflectance"] or 70
             values[flags.."breathIntensity"]=values[flags.."breathIntensity"] or 100
             values[flags.."breathSpeed"]=values[flags.."breathSpeed"] or 100
-            if values[flags.."veins"]==nil then values[flags.."veins"]=values[flags.."breathing"]~=false end
             setSync(false)
             g.controls.material.set(selected)
             palette=newPalette()
@@ -5021,7 +4819,7 @@ function espfunctions.show_settings()
     window.set_tracers = ui.config_flags.esp_Players_lines
     window.set_breath_intensity = ui.config_flags.esp_Players_breathIntensity
     window.set_breath_speed = ui.config_flags.esp_Players_breathSpeed
-    window.set_veins = ui.config_flags.esp_Players_veins
+    window.set_effect = ui.config_flags.esp_Players_effect
     window.set_breathing = ui.config_flags.esp_Players_breathing
     window.set_glass_reflectance = ui.config_flags.esp_Players_reflectance
     keyConnection = user_input_service.InputBegan:Connect(function(input, consumed)
@@ -5047,7 +4845,6 @@ function espfunctions.unload()
     if renderKey then run_service:UnbindFromRenderStep(renderKey); renderKey = nil end
     for instance in pairs(espinstances) do espfunctions.remove(instance) end
     contour.destroy()
-    if veinImage then veinImage:Destroy(); veinImage=nil; veinMap=nil end
 end
 
 espfunctions.get_bounds = function(instance, currentCamera)
